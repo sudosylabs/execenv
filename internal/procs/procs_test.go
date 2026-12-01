@@ -14,12 +14,13 @@ import (
 
 // pipeProc is a backend whose output the test writes.
 type pipeProc struct {
-	out  *io.PipeReader
-	w    *io.PipeWriter
-	in   bytes.Buffer
-	mu   sync.Mutex
-	done chan struct{}
-	once sync.Once
+	out        *io.PipeReader
+	w          *io.PipeWriter
+	in         bytes.Buffer
+	inputLimit int
+	mu         sync.Mutex
+	done       chan struct{}
+	once       sync.Once
 }
 
 func newPipeProc() *pipeProc {
@@ -33,7 +34,12 @@ func (p *pipeProc) Streams() map[execenv.Stream]io.Reader {
 func (p *pipeProc) WriteInput(_ context.Context, offset uint64, b []byte) (uint64, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	n, err := p.in.Write(b)
+	var err error
+	if p.inputLimit > 0 && len(b) > p.inputLimit {
+		b = b[:p.inputLimit]
+		err = io.ErrShortWrite
+	}
+	n, _ := p.in.Write(b)
 	return offset + uint64(n), err
 }
 func (p *pipeProc) CloseInput() error                            { return nil }
@@ -115,19 +121,39 @@ func TestHistoryTruncatesByAbsoluteOffset(t *testing.T) {
 // Input overlapping what was taken is dropped; a gap is a conflict.
 func TestInputIsTakenOnceByOffset(t *testing.T) {
 	m, p := start(t, 0)
-	if next, err := m.WriteInput(t.Context(), "p", 0, []byte("abc")); err != nil || next != 3 {
-		t.Fatalf("first = %d, %v", next, err)
+	if got, err := m.WriteInput(t.Context(), "p", 0, []byte("abc")); err != nil || got != (execenv.InputWrite{From: 0, To: 3}) {
+		t.Fatalf("first = %+v, %v, want [0, 3), nil", got, err)
 	}
-	if next, err := m.WriteInput(t.Context(), "p", 1, []byte("bcde")); err != nil || next != 5 {
-		t.Fatalf("overlap = %d, %v", next, err)
+	if got, err := m.WriteInput(t.Context(), "p", 1, []byte("bcde")); err != nil || got != (execenv.InputWrite{From: 3, To: 5}) {
+		t.Fatalf("overlap = %+v, %v, want [3, 5), nil", got, err)
 	}
-	if _, err := m.WriteInput(t.Context(), "p", 9, []byte("x")); err != execenv.ErrConflict {
-		t.Fatalf("gap = %v, want ErrConflict", err)
+	if got, err := m.WriteInput(t.Context(), "p", 9, []byte("x")); err != execenv.ErrConflict || got != (execenv.InputWrite{From: 5, To: 5}) {
+		t.Fatalf("gap = %+v, %v, want [5, 5), ErrConflict", got, err)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.in.String() != "abcde" {
 		t.Fatalf("taken = %q", p.in.String())
+	}
+}
+
+func TestInputReportsPartialWriteOnError(t *testing.T) {
+	m, p := start(t, 0)
+	p.inputLimit = 2
+	if _, err := m.WriteInput(t.Context(), "p", 0, []byte("ab")); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("XXcde")
+	if got, err := m.WriteInput(t.Context(), "p", 0, data); err != io.ErrShortWrite || got != (execenv.InputWrite{From: 2, To: 4}) {
+		t.Fatalf("partial write = %+v, %v, want [2, 4), ErrShortWrite", got, err)
+	}
+	if got, err := m.WriteInput(t.Context(), "p", 0, data); err != nil || got != (execenv.InputWrite{From: 4, To: 5}) {
+		t.Fatalf("retry = %+v, %v, want [4, 5), nil", got, err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if got := p.in.String(); got != "abcde" {
+		t.Fatalf("taken = %q, want abcde", got)
 	}
 }
 

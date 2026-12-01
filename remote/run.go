@@ -116,14 +116,15 @@ func (h *server) WriteInput(ctx context.Context, req *connect.Request[execenvv1.
 	if err != nil {
 		return nil, wire.Error(err)
 	}
-	next, err := env.WriteInput(ctx, fence, req.Msg.GetTag(), req.Msg.GetOffset(), req.Msg.GetData())
+	written, err := env.WriteInput(ctx, fence, req.Msg.GetTag(), req.Msg.GetOffset(), req.Msg.GetData())
 	if err != nil {
-		// A refusal still says where input stands, so the caller can resend.
+		// Keep any accepted bytes attributable even when the write failed.
 		cerr := wire.Error(err).(*connect.Error)
-		cerr.Meta().Set(inputOffsetHeader, strconv.FormatUint(next, 10))
+		cerr.Meta().Set(inputFromHeader, strconv.FormatUint(written.From, 10))
+		cerr.Meta().Set(inputOffsetHeader, strconv.FormatUint(written.To, 10))
 		return nil, cerr
 	}
-	return connect.NewResponse(&execenvv1.WriteInputResponse{Offset: next}), nil
+	return connect.NewResponse(&execenvv1.WriteInputResponse{From: written.From, Offset: written.To}), nil
 }
 
 func (h *server) CloseInput(ctx context.Context, req *connect.Request[execenvv1.CloseInputRequest]) (*connect.Response[execenvv1.CloseInputResponse], error) {
@@ -415,25 +416,29 @@ func (e *remoteEnv) forget(a *remoteAttachment) {
 	e.mu.Unlock()
 }
 
-// inputOffsetHeader carries where input stands when WriteInput fails.
-const inputOffsetHeader = "Execenv-Input-Offset"
+// These headers carry the accepted range when WriteInput fails.
+const (
+	inputFromHeader   = "Execenv-Input-From"
+	inputOffsetHeader = "Execenv-Input-Offset"
+)
 
-func (e *remoteEnv) WriteInput(ctx context.Context, fence execenv.ProjectionFence, tag string, offset uint64, data []byte) (uint64, error) {
+func (e *remoteEnv) WriteInput(ctx context.Context, fence execenv.ProjectionFence, tag string, offset uint64, data []byte) (execenv.InputWrite, error) {
 	if err := e.guard(fence); err != nil {
-		return 0, err
+		return execenv.InputWrite{}, err
 	}
 	ctx, cancel := e.client.call(ctx)
 	defer cancel()
 	resp, err := e.client.procs.WriteInput(ctx, connect.NewRequest(&execenvv1.WriteInputRequest{Fence: wire.FenceTo(fence), Tag: tag, Offset: offset, Data: data}))
 	if err != nil {
 		var cerr *connect.Error
-		var at uint64
+		var written execenv.InputWrite
 		if errors.As(err, &cerr) {
-			at, _ = strconv.ParseUint(cerr.Meta().Get(inputOffsetHeader), 10, 64)
+			written.From, _ = strconv.ParseUint(cerr.Meta().Get(inputFromHeader), 10, 64)
+			written.To, _ = strconv.ParseUint(cerr.Meta().Get(inputOffsetHeader), 10, 64)
 		}
-		return at, wire.HostError("write_input", err)
+		return written, wire.HostError("write_input", err)
 	}
-	return resp.Msg.GetOffset(), nil
+	return execenv.InputWrite{From: resp.Msg.GetFrom(), To: resp.Msg.GetOffset()}, nil
 }
 
 func (e *remoteEnv) CloseInput(ctx context.Context, fence execenv.ProjectionFence, tag string) error {

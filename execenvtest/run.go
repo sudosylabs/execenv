@@ -40,9 +40,9 @@ func StartShell(t *testing.T, env execenv.Env, fence execenv.ProjectionFence, ta
 
 // Type sends line and a newline at the shell's input offset.
 func (s *TestShell) Type(line string) error {
-	next, err := s.env.WriteInput(s.t.Context(), s.fence, s.tag, s.input, []byte(line+"\n"))
+	written, err := s.env.WriteInput(s.t.Context(), s.fence, s.tag, s.input, []byte(line+"\n"))
 	if err == nil {
-		s.input = next
+		s.input = written.To
 	}
 	return err
 }
@@ -282,21 +282,32 @@ func runProcessAPI(t *testing.T, factory Factory) {
 		host := factory(t, Config{})
 		env, fence := occupyRunning(t, host, "input")
 		sh := StartShell(t, env, fence, "sh")
-		line := []byte("echo once\n")
-		next, err := env.WriteInput(t.Context(), fence, "sh", 0, line)
-		if err != nil || next != uint64(len(line)) {
-			t.Fatalf("WriteInput() = %d, %v", next, err)
+		prefix := []byte("ec")
+		if got, err := env.WriteInput(t.Context(), fence, "sh", 0, prefix); err != nil || got != (execenv.InputWrite{From: 0, To: 2}) {
+			t.Fatalf("first write = %+v, %v, want [0, 2), nil", got, err)
 		}
-		// A resend of the same bytes is dropped, not typed twice.
-		if again, err := env.WriteInput(t.Context(), fence, "sh", 0, line); err != nil || again != next {
-			t.Fatalf("resend = %d, %v", again, err)
+		if got, err := env.WriteInput(t.Context(), fence, "sh", 0, prefix); err != nil || got != (execenv.InputWrite{From: 2, To: 2}) {
+			t.Fatalf("resend = %+v, %v, want [2, 2), nil", got, err)
 		}
-		if _, err := env.WriteInput(t.Context(), fence, "sh", next+5, []byte("x")); !errors.Is(err, execenv.ErrConflict) {
-			t.Fatalf("WriteInput() past the input = %v, want ErrConflict", err)
+		if got, err := env.WriteInput(t.Context(), fence, "sh", 0, []byte("XXh")); err != nil || got != (execenv.InputWrite{From: 2, To: 3}) {
+			t.Fatalf("overlap = %+v, %v, want [2, 3), nil", got, err)
+		}
+		if got, err := env.WriteInput(t.Context(), fence, "sh", 0, prefix); err != nil || got != (execenv.InputWrite{From: 3, To: 3}) {
+			t.Fatalf("stale resend = %+v, %v, want [3, 3), nil", got, err)
+		}
+		if got, err := env.WriteInput(t.Context(), fence, "sh", 8, []byte("x")); !errors.Is(err, execenv.ErrConflict) || got != (execenv.InputWrite{From: 3, To: 3}) {
+			t.Fatalf("gap = %+v, %v, want [3, 3), ErrConflict", got, err)
+		}
+		// Only the h from the overlapping write completes the command name.
+		// The quoted argument makes its output distinct from terminal echo.
+		suffix := []byte("o on\"\"ce\n")
+		end := 3 + uint64(len(suffix))
+		if got, err := env.WriteInput(t.Context(), fence, "sh", 3, suffix); err != nil || got != (execenv.InputWrite{From: 3, To: end}) {
+			t.Fatalf("suffix = %+v, %v, want [3, %d), nil", got, err, end)
 		}
 		sh.Expect("once")
 		info, err := env.Process(t.Context(), "sh")
-		if err != nil || info.Input != next {
+		if err != nil || info.Input != end {
 			t.Fatalf("Process().Input = %+v, %v", info, err)
 		}
 	})

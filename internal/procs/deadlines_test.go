@@ -209,8 +209,8 @@ func TestDeadlineThawGatesInputUntilDelivery(t *testing.T) {
 		}
 		release()
 		<-thawed
-		if n, err := m.WriteInput(t.Context(), "p", 0, []byte("ready")); err != nil || n != 5 {
-			t.Fatalf("input after thaw = %d, %v", n, err)
+		if got, err := m.WriteInput(t.Context(), "p", 0, []byte("ready")); err != nil || got != (execenv.InputWrite{From: 0, To: 5}) {
+			t.Fatalf("input after thaw = %+v, %v", got, err)
 		}
 	})
 }

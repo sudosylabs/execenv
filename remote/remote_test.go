@@ -29,6 +29,53 @@ func TestConformance(t *testing.T) {
 	})
 }
 
+func TestPartialInputRangeCrossesTheWire(t *testing.T) {
+	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := serveInner(t, shortInputHost{inner}).Ensure(t.Context(), execenv.Spec{ID: "input", Image: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Revoke(context.Background()) })
+	fence := execenv.ProjectionFence{ExecutionGrantID: env.ID(), EnvironmentEpoch: env.Epoch(), FenceRevision: 1}
+	if _, err := env.Control(t.Context(), execenv.ControlRequest{Fence: fence, State: execenv.ControlRunning}); err != nil {
+		t.Fatal(err)
+	}
+	execenvtest.StartShell(t, env, fence, "sh")
+	if _, err := env.WriteInput(t.Context(), fence, "sh", 0, []byte("ec")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := env.WriteInput(t.Context(), fence, "sh", 0, []byte("XXho")); !errors.Is(err, execenv.ErrClosed) || got != (execenv.InputWrite{From: 2, To: 3}) {
+		t.Fatalf("partial write = %+v, %v, want [2, 3), ErrClosed", got, err)
+	}
+}
+
+type shortInputHost struct{ execenv.Host }
+
+func (h shortInputHost) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, error) {
+	env, err := h.Host.Ensure(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	return shortInputEnv{env}, nil
+}
+
+type shortInputEnv struct{ execenv.Env }
+
+func (e shortInputEnv) WriteInput(ctx context.Context, fence execenv.ProjectionFence, tag string, offset uint64, data []byte) (execenv.InputWrite, error) {
+	const limit = 3
+	if len(data) <= limit {
+		return e.Env.WriteInput(ctx, fence, tag, offset, data)
+	}
+	written, err := e.Env.WriteInput(ctx, fence, tag, offset, data[:limit])
+	if err != nil {
+		return written, err
+	}
+	return written, execenv.ErrClosed
+}
+
 // Loss crosses the wire: every call on a lost grant, and its process
 // attachments, fail with ErrLost on the client.
 func TestLossConformance(t *testing.T) {

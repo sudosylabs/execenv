@@ -95,6 +95,13 @@ type ProcessInfo struct {
 	Input  uint64
 }
 
+// InputWrite is the absolute range [From, To) a process took from one
+// WriteInput call. From equals To when the process took no bytes.
+type InputWrite struct {
+	From uint64
+	To   uint64
+}
+
 // OutputKind is what one Output event carries.
 type OutputKind uint8
 
@@ -160,9 +167,10 @@ type Processes interface {
 	AttachProcess(ctx context.Context, tag string, from map[Stream]uint64) (Attachment, error)
 	// WriteInput appends data at offset. Bytes the process already took are
 	// dropped, so a caller resending after a lost connection duplicates
-	// nothing; an offset beyond what it took is ErrConflict. It returns the
-	// new input offset.
-	WriteInput(ctx context.Context, fence ProjectionFence, tag string, offset uint64, data []byte) (uint64, error)
+	// nothing. An offset beyond what it took is ErrConflict.
+	// InputWrite.To reports where input stands when known, even on error.
+	// If From < To, the process took data[From-offset : To-offset].
+	WriteInput(ctx context.Context, fence ProjectionFence, tag string, offset uint64, data []byte) (InputWrite, error)
 	CloseInput(ctx context.Context, fence ProjectionFence, tag string) error
 	Resize(ctx context.Context, fence ProjectionFence, tag string, window Window) error
 	SignalProcess(ctx context.Context, fence ProjectionFence, tag string, signal Signal) error

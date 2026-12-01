@@ -27,9 +27,10 @@ _Avoid_: Sandbox, local folder
 **Process**:
 A program a caller starts in an environment, named by the caller's tag,
 with or without a terminal. Its output is kept on the host per stream by
-absolute offset, so any number of readers attach and resume; its input is
-taken by offset, so a resend duplicates nothing. A shell is a process with a
-terminal. Exit, signal, timeout, detach grace and revoke end it.
+absolute offset, so any number of readers attach and resume. Its input is
+taken by offset, so a resend duplicates nothing, and each write reports
+the range it took. A shell is a process with a terminal. Exit, signal,
+timeout, detach grace and revoke end it.
 _Avoid_: Terminal (for the process), session, job
 
 **Port connection**:

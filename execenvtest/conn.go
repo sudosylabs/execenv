@@ -39,12 +39,12 @@ func (c *ShellConn) SetFence(fence execenv.ProjectionFence) {
 func (c *ShellConn) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	next, err := c.env.WriteInput(context.Background(), c.fence, c.tag, c.input, p)
-	if next < c.input {
+	written, err := c.env.WriteInput(context.Background(), c.fence, c.tag, c.input, p)
+	if written.To < c.input {
 		return 0, err
 	}
-	n := int(next - c.input)
-	c.input = next
+	n := int(written.To - c.input)
+	c.input = written.To
 	return n, err
 }
 

@@ -112,6 +112,7 @@ message WriteInputRequest {
 
 message WriteInputResponse {
   uint64 offset = 1;
+  uint64 from = 2;
 }
 
 message CloseInputRequest {

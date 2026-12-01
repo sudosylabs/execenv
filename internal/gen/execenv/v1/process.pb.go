@@ -779,6 +779,7 @@ func (x *WriteInputRequest) GetData() []byte {
 type WriteInputResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Offset        uint64                 `protobuf:"varint,1,opt,name=offset,proto3" json:"offset,omitempty"`
+	From          uint64                 `protobuf:"varint,2,opt,name=from,proto3" json:"from,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -816,6 +817,13 @@ func (*WriteInputResponse) Descriptor() ([]byte, []int) {
 func (x *WriteInputResponse) GetOffset() uint64 {
 	if x != nil {
 		return x.Offset
+	}
+	return 0
+}
+
+func (x *WriteInputResponse) GetFrom() uint64 {
+	if x != nil {
+		return x.From
 	}
 	return 0
 }
@@ -1330,9 +1338,10 @@ const file_execenv_v1_process_proto_rawDesc = "" +
 	"\x05fence\x18\x01 \x01(\v2\x11.execenv.v1.FenceR\x05fence\x12\x10\n" +
 	"\x03tag\x18\x02 \x01(\tR\x03tag\x12\x16\n" +
 	"\x06offset\x18\x03 \x01(\x04R\x06offset\x12\x12\n" +
-	"\x04data\x18\x04 \x01(\fR\x04data\",\n" +
+	"\x04data\x18\x04 \x01(\fR\x04data\"@\n" +
 	"\x12WriteInputResponse\x12\x16\n" +
-	"\x06offset\x18\x01 \x01(\x04R\x06offset\"N\n" +
+	"\x06offset\x18\x01 \x01(\x04R\x06offset\x12\x12\n" +
+	"\x04from\x18\x02 \x01(\x04R\x04from\"N\n" +
 	"\x11CloseInputRequest\x12'\n" +
 	"\x05fence\x18\x01 \x01(\v2\x11.execenv.v1.FenceR\x05fence\x12\x10\n" +
 	"\x03tag\x18\x02 \x01(\tR\x03tag\"\x14\n" +
