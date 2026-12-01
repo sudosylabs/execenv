@@ -282,21 +282,31 @@ func runProcessAPI(t *testing.T, factory Factory) {
 		host := factory(t, Config{})
 		env, fence := occupyRunning(t, host, "input")
 		sh := StartShell(t, env, fence, "sh")
-		line := []byte("echo once\n")
-		next, err := env.WriteInput(t.Context(), fence, "sh", 0, line)
-		if err != nil || next != uint64(len(line)) {
-			t.Fatalf("WriteInput() = %d, %v", next, err)
+		prefix := []byte("ec")
+		next, err := env.WriteInput(t.Context(), fence, "sh", 0, prefix)
+		if err != nil || next != 2 {
+			t.Fatalf("first write = %d, %v, want 2, nil", next, err)
 		}
-		// A resend of the same bytes is dropped, not typed twice.
-		if again, err := env.WriteInput(t.Context(), fence, "sh", 0, line); err != nil || again != next {
-			t.Fatalf("resend = %d, %v", again, err)
+		if again, err := env.WriteInput(t.Context(), fence, "sh", 0, prefix); err != nil || again != next {
+			t.Fatalf("resend = %d, %v, want %d, nil", again, err, next)
 		}
-		if _, err := env.WriteInput(t.Context(), fence, "sh", next+5, []byte("x")); !errors.Is(err, execenv.ErrConflict) {
-			t.Fatalf("WriteInput() past the input = %v, want ErrConflict", err)
+		next, err = env.WriteInput(t.Context(), fence, "sh", 0, []byte("XXh"))
+		if err != nil || next != 3 {
+			t.Fatalf("overlap = %d, %v, want 3, nil", next, err)
+		}
+		if gap, err := env.WriteInput(t.Context(), fence, "sh", next+5, []byte("x")); !errors.Is(err, execenv.ErrConflict) || gap != next {
+			t.Fatalf("gap = %d, %v, want %d, ErrConflict", gap, err, next)
+		}
+		// Only the h from the overlapping write completes the command name.
+		// The quoted argument makes its output distinct from terminal echo.
+		suffix := []byte("o on\"\"ce\n")
+		end := next + uint64(len(suffix))
+		if got, err := env.WriteInput(t.Context(), fence, "sh", next, suffix); err != nil || got != end {
+			t.Fatalf("suffix = %d, %v, want %d, nil", got, err, end)
 		}
 		sh.Expect("once")
 		info, err := env.Process(t.Context(), "sh")
-		if err != nil || info.Input != next {
+		if err != nil || info.Input != end {
 			t.Fatalf("Process().Input = %+v, %v", info, err)
 		}
 	})
