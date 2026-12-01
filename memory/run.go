@@ -46,14 +46,14 @@ func (e *environment) AttachProcess(ctx context.Context, tag string, from map[ex
 	return e.procs.Attach(tag, from)
 }
 
-func (e *environment) WriteInput(ctx context.Context, fence execenv.ProjectionFence, tag string, offset uint64, data []byte) (uint64, error) {
-	var next uint64
+func (e *environment) WriteInput(ctx context.Context, fence execenv.ProjectionFence, tag string, offset uint64, data []byte) (execenv.InputWrite, error) {
+	var written execenv.InputWrite
 	err := e.control.Run(ctx, fence, func() error {
 		var err error
-		next, err = e.procs.WriteInput(ctx, tag, offset, data)
+		written, err = e.procs.WriteInput(ctx, tag, offset, data)
 		return err
 	})
-	return next, err
+	return written, err
 }
 
 func (e *environment) CloseInput(ctx context.Context, fence execenv.ProjectionFence, tag string) error {

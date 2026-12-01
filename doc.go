@@ -8,7 +8,8 @@
 // command one without. Each keeps the most recent output of each stream,
 // counted in absolute offsets from its first byte, so any number of readers
 // attach and resume where they left off. Input is taken by offset, so a
-// resend after a lost connection duplicates nothing. A process ends on its
+// resend after a lost connection duplicates nothing. WriteInput reports
+// the range of bytes the process took from that call. A process ends on its
 // own, on a signal, on its timeout, or once left unattached past its grace.
 //
 // The projected tree is not durable authority. The caller owns a journal;

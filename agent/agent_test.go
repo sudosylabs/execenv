@@ -50,9 +50,9 @@ func shellOn(t *testing.T, m *procs.Manager, tag string) *testShell {
 }
 
 func (s *testShell) typeLine(line string) error {
-	next, err := s.m.WriteInput(s.t.Context(), s.tag, s.input, []byte(line+"\n"))
+	written, err := s.m.WriteInput(s.t.Context(), s.tag, s.input, []byte(line+"\n"))
 	if err == nil {
-		s.input = next
+		s.input = written.To
 	}
 	return err
 }

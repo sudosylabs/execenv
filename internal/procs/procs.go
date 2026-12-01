@@ -353,21 +353,21 @@ func (m *Manager) List() ([]execenv.ProcessInfo, error) {
 	return out, nil
 }
 
-// WriteInput appends data at offset.
-func (m *Manager) WriteInput(ctx context.Context, tag string, offset uint64, data []byte) (uint64, error) {
+// WriteInput appends data at offset and reports the range taken.
+func (m *Manager) WriteInput(ctx context.Context, tag string, offset uint64, data []byte) (execenv.InputWrite, error) {
 	m.mu.Lock()
 	if err := m.guard(); err != nil {
 		m.mu.Unlock()
-		return 0, err
+		return execenv.InputWrite{}, err
 	}
 	p, err := m.get(tag)
 	if err != nil {
 		m.mu.Unlock()
-		return 0, err
+		return execenv.InputWrite{}, err
 	}
 	if p.spec.PTY == nil && !p.spec.Stdin {
 		m.mu.Unlock()
-		return 0, execenv.ErrInvalid
+		return execenv.InputWrite{}, execenv.ErrInvalid
 	}
 	m.mu.Unlock()
 	p.inputMu.Lock()
@@ -375,27 +375,28 @@ func (m *Manager) WriteInput(ctx context.Context, tag string, offset uint64, dat
 	m.mu.Lock()
 	if err := m.guard(); err != nil {
 		m.mu.Unlock()
-		return 0, err
+		return execenv.InputWrite{}, err
 	}
 	current, exited := p.input, p.exited
 	m.mu.Unlock()
+	written := execenv.InputWrite{From: current, To: current}
 	if offset > current {
-		return current, execenv.ErrConflict
+		return written, execenv.ErrConflict
 	}
 	skip := current - offset
 	if skip >= uint64(len(data)) {
-		return current, nil
+		return written, nil
 	}
 	if exited {
-		return current, execenv.ErrClosed
+		return written, execenv.ErrClosed
 	}
 	rest := data[skip:]
 	next, err := p.backend.WriteInput(ctx, current, rest)
 	m.mu.Lock()
 	p.input = max(p.input, next)
-	current = p.input
+	written.To = p.input
 	m.mu.Unlock()
-	return current, err
+	return written, err
 }
 
 func (m *Manager) live(tag string) (*proc, error) {

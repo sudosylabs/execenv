@@ -45,7 +45,7 @@ func (w *watched) Start(ctx context.Context, f execenv.ProjectionFence, spec exe
 	return w.Env.Start(ctx, f, spec)
 }
 
-func (w *watched) WriteInput(ctx context.Context, f execenv.ProjectionFence, tag string, offset uint64, data []byte) (uint64, error) {
+func (w *watched) WriteInput(ctx context.Context, f execenv.ProjectionFence, tag string, offset uint64, data []byte) (execenv.InputWrite, error) {
 	w.t.Touch()
 	return w.Env.WriteInput(ctx, f, tag, offset, data)
 }

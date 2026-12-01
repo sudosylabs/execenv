@@ -817,13 +817,20 @@ for {
 }
 ```
 
-Input is by offset too. `WriteInput` appends at the offset you give and
-returns the new one; bytes the process already took are dropped, so a
-resend after a lost response types nothing twice, and an offset past what
-it took is `ErrConflict`. `ProcessInfo.Input` says where input stands.
+Input is by offset too. `WriteInput` drops bytes the process already took,
+so a resend after a lost response types nothing twice. An offset past
+where input stands returns `ErrConflict`. The returned `InputWrite`
+reports the accepted range `[From, To)` in absolute offsets, including
+bytes accepted before an error. When `From < To`, those bytes are
+`data[From-offset : To-offset]`. When `From == To`, the write took no
+bytes. `To` reports where input stands when known, as does
+`ProcessInfo.Input`.
 
 ```go
-next, err := env.WriteInput(ctx, fence, "sh", input, []byte("make\n"))
+written, err := env.WriteInput(ctx, fence, "sh", input, []byte("make\n"))
+if err == nil {
+    input = written.To
+}
 err = env.Resize(ctx, fence, "sh", execenv.Window{Cols: 80, Rows: 24})
 err = env.SignalProcess(ctx, fence, "sh", execenv.SignalInterrupt)
 err = env.CloseInput(ctx, fence, "test") // a command started with Stdin

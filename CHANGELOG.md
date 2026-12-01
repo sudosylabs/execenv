@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `WriteInput` returns the accepted byte range, including bytes accepted
+  before an error. Remote protocol 4 requires matching clients.
+
 ## v0.7.0
 
 ### Changed
