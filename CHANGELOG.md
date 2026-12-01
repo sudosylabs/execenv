@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased
+## v0.8.0
 
 ### Changed
 
-- `WriteInput` returns the accepted byte range, including bytes accepted
-  before an error. Remote protocol 4 requires matching clients.
+- `WriteInput` returns an `InputWrite` with the accepted byte range
+  `[From, To)`, including bytes accepted before an error. `To` is the
+  input offset the method previously returned as a number.
+- Remote protocol 4 requires matching clients. Upgrade remote clients
+  and host daemons together.
 
 ## v0.7.0
 
