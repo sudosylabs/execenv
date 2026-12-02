@@ -2,6 +2,7 @@ package grants
 
 import (
 	"context"
+	"io"
 	"sync"
 	"testing"
 	"time"
@@ -91,5 +92,49 @@ func TestPokeAndBackstop(t *testing.T) {
 	h.mu.Unlock()
 	if ticking {
 		t.Fatal("the backstop runs with nobody watching")
+	}
+}
+
+func TestGrantWatchRetainsOriginalEpochAcrossReuse(t *testing.T) {
+	for _, intermediate := range []bool{false, true} {
+		name := "coalesced"
+		if intermediate {
+			name = "queued revoke"
+		}
+		t.Run(name, func(t *testing.T) {
+			old := execenv.GrantInfo{ID: "g", Epoch: "old", State: execenv.GrantRunning}
+			f := &fake{grants: map[execenv.ID]execenv.GrantInfo{old.ID: old}}
+			h := New(f.snap)
+			watch, err := h.WatchGrant(old.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer watch.Close()
+			if intermediate {
+				f.mu.Lock()
+				delete(f.grants, old.ID)
+				f.mu.Unlock()
+				h.compare()
+			}
+			next := execenv.GrantInfo{ID: old.ID, Epoch: "new", State: execenv.GrantRunning}
+			f.set(next)
+			h.compare()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if got, err := watch.Next(ctx); err != nil || got.Epoch != old.Epoch || got.State != execenv.GrantRevoked {
+				t.Fatalf("old watch = %+v, %v", got, err)
+			}
+			if _, err := watch.Next(ctx); err != io.EOF {
+				t.Fatalf("old watch was not terminal: %v", err)
+			}
+			replacement, err := h.WatchGrant(next.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer replacement.Close()
+			if got, err := replacement.Next(ctx); err != nil || got.Epoch != next.Epoch || got.State != execenv.GrantRunning {
+				t.Fatalf("new watch = %+v, %v", got, err)
+			}
+		})
 	}
 }

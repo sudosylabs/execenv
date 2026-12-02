@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/tree"
 )
 
 type testWriteBarrier struct {
@@ -265,5 +267,45 @@ func TestObserveNeverStopsTheWorkload(t *testing.T) {
 	}
 	if barrier.calls != before {
 		t.Fatalf("Observe stopped the workload %d times", barrier.calls-before)
+	}
+}
+
+func TestMaximumNameMoveAndFailureRollbackOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	store := testStore(t)
+	name := strings.Repeat("x", 255)
+	other := strings.Repeat("é", 127) + "x"
+	a, b := filepath.Join(dir, name), filepath.Join(dir, other)
+	if err := os.WriteFile(a, []byte("source"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b, []byte("destination"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	move := tree.Mutation{Op: tree.OpMove, From: name, Path: other}
+	bad := tree.Mutation{Op: tree.OpMove, From: "absent", Path: "unfinished"}
+	if err := applyHome(store, dir, tree.Batch{Mutations: []tree.Mutation{move, bad}}); err == nil {
+		t.Fatal("invalid operation did not roll back")
+	}
+	for path, want := range map[string]string{a: "source", b: "destination"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("rollback file = %q, %v", got, err)
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("temporary entries survived rollback: %v, %v", entries, err)
+	}
+	if err := applyHome(store, dir, tree.Batch{Mutations: []tree.Mutation{move}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(b); err != nil || string(got) != "source" {
+		t.Fatalf("move over existing = %q, %v", got, err)
+	}
+	if err := applyHome(store, dir, tree.Batch{Mutations: []tree.Mutation{{Op: tree.OpDelete, Path: other}}}); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("entries after removing the moved name = %v, %v", entries, err)
 	}
 }

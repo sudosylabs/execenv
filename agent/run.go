@@ -546,10 +546,10 @@ func (s *server) Feed(ctx context.Context, req *connect.Request[guestv1.FeedRequ
 	}
 	skip := current - offset
 	if skip >= uint64(len(data)) {
-		return connect.NewResponse(&guestv1.FeedResponse{Offset: current}), nil
+		return connect.NewResponse(&guestv1.FeedResponse{From: current, Offset: current}), nil
 	}
 	if p.inputClosed || exited {
-		return connect.NewResponse(&guestv1.FeedResponse{Offset: current, Closed: true}), nil
+		return connect.NewResponse(&guestv1.FeedResponse{From: current, Offset: current, Closed: true}), nil
 	}
 	s.mu.Lock()
 	err = s.guard()
@@ -577,10 +577,10 @@ func (s *server) Feed(ctx context.Context, req *connect.Request[guestv1.FeedRequ
 	p.input += uint64(n)
 	current = p.input
 	p.mu.Unlock()
-	if errors.Is(err, os.ErrDeadlineExceeded) {
-		return nil, wire.Error(context.DeadlineExceeded)
-	}
-	return connect.NewResponse(&guestv1.FeedResponse{Offset: current, Closed: err != nil}), nil
+	timedOut := errors.Is(err, os.ErrDeadlineExceeded)
+	return connect.NewResponse(&guestv1.FeedResponse{
+		From: current - uint64(n), Offset: current, Closed: err != nil && !timedOut, TimedOut: timedOut,
+	}), nil
 }
 
 func (s *server) referencedProcess(ref *guestv1.ProcessRef) (*guestProc, error) {

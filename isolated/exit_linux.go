@@ -3,6 +3,7 @@
 package isolated
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -34,19 +35,34 @@ func procStart(pid int) (uint64, bool) {
 	return start, err == nil
 }
 
+// openVerifiedPID pins a kernel identity and then verifies it names the
+// recorded process. A vanished or different incarnation cannot be signaled.
+func openVerifiedPID(pid int, start uint64, current func(int) (uint64, bool)) (int, error) {
+	if pid <= 0 || start == 0 {
+		return -1, unix.EINVAL
+	}
+	fd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		return -1, err
+	}
+	if actual, ok := current(pid); !ok || actual != start {
+		_ = unix.Close(fd)
+		return -1, os.ErrProcessDone
+	}
+	return fd, nil
+}
+
 // watchExit closes once the process pid that started at start has exited.
 // It is how a restarted host learns that an adopted machine, no longer its
 // child, has ended.
 func watchExit(pid int, start uint64) <-chan struct{} {
 	done := make(chan struct{})
-	fd, err := unix.PidfdOpen(pid, 0)
+	fd, err := openVerifiedPID(pid, start, procStart)
+	if errors.Is(err, os.ErrProcessDone) || errors.Is(err, unix.ESRCH) {
+		close(done)
+		return done
+	}
 	if err == nil {
-		// The pid might have been reused between the check and the open.
-		if now, ok := procStart(pid); !ok || now != start {
-			_ = unix.Close(fd)
-			close(done)
-			return done
-		}
 		go func() {
 			defer close(done)
 			defer unix.Close(fd)

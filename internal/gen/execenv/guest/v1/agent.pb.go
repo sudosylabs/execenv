@@ -751,9 +751,13 @@ func (x *FeedRequest) GetData() []byte {
 }
 
 type FeedResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Offset        uint64                 `protobuf:"varint,1,opt,name=offset,proto3" json:"offset,omitempty"`
-	Closed        bool                   `protobuf:"varint,2,opt,name=closed,proto3" json:"closed,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The guest input high-water mark, including previously accepted data.
+	Offset uint64 `protobuf:"varint,1,opt,name=offset,proto3" json:"offset,omitempty"`
+	Closed bool   `protobuf:"varint,2,opt,name=closed,proto3" json:"closed,omitempty"`
+	// The first byte accepted by this feed, or offset if none were accepted.
+	From          uint64 `protobuf:"varint,3,opt,name=from,proto3" json:"from,omitempty"`
+	TimedOut      bool   `protobuf:"varint,4,opt,name=timed_out,json=timedOut,proto3" json:"timed_out,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -798,6 +802,20 @@ func (x *FeedResponse) GetOffset() uint64 {
 func (x *FeedResponse) GetClosed() bool {
 	if x != nil {
 		return x.Closed
+	}
+	return false
+}
+
+func (x *FeedResponse) GetFrom() uint64 {
+	if x != nil {
+		return x.From
+	}
+	return 0
+}
+
+func (x *FeedResponse) GetTimedOut() bool {
+	if x != nil {
+		return x.TimedOut
 	}
 	return false
 }
@@ -1147,10 +1165,12 @@ const file_execenv_guest_v1_agent_proto_rawDesc = "" +
 	"\vFeedRequest\x126\n" +
 	"\aprocess\x18\x03 \x01(\v2\x1c.execenv.guest.v1.ProcessRefR\aprocess\x12\x16\n" +
 	"\x06offset\x18\x04 \x01(\x04R\x06offset\x12\x12\n" +
-	"\x04data\x18\x05 \x01(\fR\x04dataJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03\">\n" +
+	"\x04data\x18\x05 \x01(\fR\x04dataJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03\"o\n" +
 	"\fFeedResponse\x12\x16\n" +
 	"\x06offset\x18\x01 \x01(\x04R\x06offset\x12\x16\n" +
-	"\x06closed\x18\x02 \x01(\bR\x06closed\"s\n" +
+	"\x06closed\x18\x02 \x01(\bR\x06closed\x12\x12\n" +
+	"\x04from\x18\x03 \x01(\x04R\x04from\x12\x1b\n" +
+	"\ttimed_out\x18\x04 \x01(\bR\btimedOut\"s\n" +
 	"\rResizeRequest\x126\n" +
 	"\aprocess\x18\x01 \x01(\v2\x1c.execenv.guest.v1.ProcessRefR\aprocess\x12*\n" +
 	"\x06window\x18\x02 \x01(\v2\x12.execenv.v1.WindowR\x06window\"N\n" +

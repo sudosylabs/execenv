@@ -20,7 +20,7 @@ const adoptTimeout = 30 * time.Second
 // recover adopts the grants a previous host left running and releases
 // everything else it left. It runs once, in New, under the work directory
 // lock, before any caller can reach the host.
-func (h *Host) recover() (result error) {
+func (h *Host) recover(ctx context.Context) (result error) {
 	defer func() {
 		if result != nil {
 			for _, env := range h.grants {
@@ -34,7 +34,6 @@ func (h *Host) recover() (result error) {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
 	adopted := map[execenv.ID]instance{}
 	var keep []machine
 	for id, s := range states {
@@ -44,7 +43,7 @@ func (h *Host) recover() (result error) {
 		if inst, err := h.launch.Adopt(ctx, s.Machine); err == nil {
 			if s.Lost || s.Suspended || !s.Receipt.Confirmed || s.Receipt.State == execenv.ControlRevoked ||
 				!preservesNetworkPolicy(s.Spec.Network, s.Machine.Net, h.cfg.Allow) {
-				stopCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+				stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				err := inst.Stop(stopCtx)
 				stop()
 				if err != nil {
@@ -73,7 +72,7 @@ func (h *Host) recover() (result error) {
 			}
 			continue
 		}
-		if s.Suspended && !s.Lost && s.Receipt.Confirmed {
+		if s.Suspended && !s.Lost && s.Receipt.State != execenv.ControlRevoked {
 			if err := h.adoptSuspended(s); err != nil {
 				if stateErr := h.tombstone(s); stateErr != nil {
 					return errors.Join(err, stateErr)
@@ -92,7 +91,7 @@ func (h *Host) recover() (result error) {
 		err := h.adopt(actx, s, inst)
 		cancel()
 		if err != nil {
-			stopCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+			stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			stopErr := inst.Stop(stopCtx)
 			stop()
 			if stopErr != nil {
@@ -146,6 +145,7 @@ func (h *Host) tombstone(s grantState) error {
 		lost:    true,
 		started: s.Started,
 	}
+	env.public = env
 	env.procs = procs.New(env.startProcess)
 	env.procs.End(execenv.ErrLost)
 	close(env.gone)
@@ -304,7 +304,20 @@ func (e *environment) adoptProcesses(ctx context.Context, client *agent.Client) 
 
 // persistReceipt saves a grant before publication or under its control lock.
 func (e *environment) persistReceipt(receipt execenv.ControlReceipt) error {
-	return e.persistState(receipt, false)
+	if err := e.persistState(receipt, false); err != nil {
+		return err
+	}
+	if receipt.Confirmed && receipt.State == execenv.ControlRunning {
+		e.mu.Lock()
+		discard := e.discardSnapshot
+		e.mu.Unlock()
+		if discard && os.RemoveAll(e.suspendDir()) == nil {
+			e.mu.Lock()
+			e.discardSnapshot = false
+			e.mu.Unlock()
+		}
+	}
+	return nil
 }
 
 func (e *environment) persistState(receipt execenv.ControlReceipt, lost bool) error {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,7 +109,7 @@ func freeLoopback(t *testing.T) string {
 	return addr
 }
 
-func startHostProcess(t *testing.T, bin, configPath, addr string) {
+func startHostProcess(t *testing.T, bin, configPath, addr string) func() {
 	t.Helper()
 	cmd := exec.Command(bin, "-config", configPath)
 	var stderr bytes.Buffer
@@ -116,20 +118,22 @@ func startHostProcess(t *testing.T, bin, configPath, addr string) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
+	t.Cleanup(stop)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
-			return
+			return stop
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("host process did not listen: %s", stderr.String())
+	return stop
 }
 
 func harvestTLS(t *testing.T, certPath string) *tls.Config {
@@ -146,6 +150,12 @@ func harvestTLS(t *testing.T, certPath string) *tls.Config {
 }
 
 func startCertifyHost(t *testing.T) *remote.Client {
+	t.Helper()
+	client, _ := startRestartableCertifyHost(t)
+	return client
+}
+
+func startRestartableCertifyHost(t *testing.T) (*remote.Client, func()) {
 	t.Helper()
 	if os.Getenv("EXECENV_ISOLATION") != "1" {
 		t.Skip("set EXECENV_ISOLATION=1 on a machine with isolation hardware")
@@ -202,7 +212,14 @@ func startCertifyHost(t *testing.T) *remote.Client {
 		t.Fatal(err)
 	}
 
-	startHostProcess(t, filepath.Join(opts.Prefix, "bin", "execenv"), path, addr)
+	bin := filepath.Join(opts.Prefix, "bin", "execenv")
+	if version, err := exec.Command(cfg.Runtime, "--version").Output(); err == nil {
+		t.Logf("runtime: %s", bytes.TrimSpace(version))
+	}
+	if version, err := exec.Command(cfg.Supervisor, "--version").Output(); err == nil {
+		t.Logf("supervisor: %s", bytes.TrimSpace(version))
+	}
+	stop := startHostProcess(t, bin, path, addr)
 	client, err := remote.New(remote.Config{
 		Address:  addr,
 		Security: remote.SecurityTLS,
@@ -217,5 +234,64 @@ func startCertifyHost(t *testing.T) *remote.Client {
 		t.Fatalf("Ready() isolation = %q, %v; want %q", report.Isolation, err, execenv.IsolationVM)
 	}
 
-	return client
+	return client, func() {
+		stop()
+		stop = startHostProcess(t, bin, path, addr)
+	}
+}
+
+func TestCertifyRemoteExactRevokeAfterDaemonRestart(t *testing.T) {
+	client, restart := startRestartableCertifyHost(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	spec := execenv.Spec{ID: "original-handle", Image: "default"}
+	env, err := client.Ensure(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoke := func() { _ = client.Revoke(context.Background(), spec.ID) }
+	t.Cleanup(revoke)
+	fence := execenv.ProjectionFence{ExecutionGrantID: spec.ID, EnvironmentEpoch: env.Epoch(), FenceRevision: 1}
+	if _, err := env.Control(ctx, execenv.ControlRequest{Fence: fence, State: execenv.ControlRunning}); err != nil {
+		t.Fatal(err)
+	}
+	sh := execenvtest.StartShell(t, env, fence, "retained")
+	if err := sh.Type("echo still-\"\"running"); err != nil {
+		t.Fatal(err)
+	}
+	sh.Expect("still-running")
+	before, err := env.Process(ctx, "retained")
+	if err != nil || !before.Running {
+		t.Fatalf("process before restart = %+v, %v", before, err)
+	}
+	restart()
+	t.Cleanup(revoke)
+	var after execenv.ProcessInfo
+	for {
+		after, err = env.Process(ctx, "retained")
+		if err == nil || errors.Is(err, execenv.ErrRevoked) || errors.Is(err, execenv.ErrLost) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("original handle did not reconnect: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if err != nil || !after.Running || after.PID != before.PID {
+		t.Fatalf("process through original handle = %+v, %v", after, err)
+	}
+	if err := env.Revoke(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := client.Ready(ctx); err != nil || report.Grants != 0 || report.MemoryBytes.Reserved != 0 || report.DiskBytes.Reserved != 0 {
+		t.Fatalf("host retained a grant after revoke: %+v, %v", report, err)
+	}
+	if _, err := env.Process(ctx, "retained"); !errors.Is(err, execenv.ErrRevoked) {
+		t.Fatalf("old process read = %v", err)
+	}
+	next, err := client.Ensure(ctx, spec)
+	if err != nil || next.Epoch() == env.Epoch() {
+		t.Fatalf("replacement ensure = %v", err)
+	}
 }

@@ -2,16 +2,27 @@ package ctl
 
 import (
 	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/pem"
 	"io"
+	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sudosylabs/execenv/daemon"
+	"github.com/sudosylabs/execenv/remote"
 )
 
 func TestBootstrapFailsClosedWithoutDevice(t *testing.T) {
@@ -252,7 +263,14 @@ func testOpts(t *testing.T, root string) Options {
 	}
 	execenvBin := filepath.Join(bindir, "execenv")
 	for _, name := range []string{"execenv", runtimeName, supervisorName, mkfsName} {
-		if err := os.WriteFile(filepath.Join(bindir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		body := []byte("#!/bin/sh\n")
+		switch name {
+		case "execenv":
+			body = linuxAMD64ELF("bootstrap-fixture")
+		case runtimeName, supervisorName:
+			body = []byte("#!/bin/sh\necho " + name + " " + runtimeVersion + "\n")
+		}
+		if err := os.WriteFile(filepath.Join(bindir, name), body, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -328,5 +346,170 @@ func TestBootstrapQuotesSystemdPaths(t *testing.T) {
 		!strings.Contains(line, `execenv %% \"$HOME\"/`) ||
 		!strings.Contains(line, `/bin/execenv" -config "`) {
 		t.Fatalf("paths are not quoted in the unit:\n%s", line)
+	}
+}
+
+func TestBootstrapKeepsCertificateOnlyMode(t *testing.T) {
+	opts := testOpts(t, t.TempDir())
+	opts.Insecure = false
+	if err := Bootstrap(opts, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := daemon.Load(opts.configPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCert := selfSignedClientCertificate(t)
+	cfg.Token = ""
+	cfg.TLSClientCA = filepath.Join(opts.Sysconf, "client-ca.crt")
+	mustWrite(t, cfg.TLSClientCA, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: clientCert.Certificate[0]}), 0o644)
+	if err := daemon.Save(opts.configPath(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(cfg.TLSKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := Bootstrap(opts, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		next, err := daemon.Load(opts.configPath())
+		if err != nil || next.Token != "" || next.TLSClientCA != cfg.TLSClientCA || next.Security != securityTLS {
+			t.Fatal("bootstrap changed the configured certificate-only authentication")
+		}
+		nextKey, err := os.ReadFile(next.TLSKey)
+		if err != nil || !bytes.Equal(key, nextKey) {
+			t.Fatal("bootstrap changed TLS key material")
+		}
+	}
+	verifyCertificateOnlyDaemon(t, cfg, clientCert)
+}
+
+func verifyCertificateOnlyDaemon(t *testing.T, cfg daemon.Config, cert tls.Certificate) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Listen = ln.Addr().String()
+	_ = ln.Close()
+	cfg.OperatorSocket = ""
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run(ctx, cfg, nil) }()
+	defer func() { cancel(); <-done }()
+	roots := x509.NewCertPool()
+	pemBytes, err := os.ReadFile(cfg.TLSCert)
+	if err != nil || !roots.AppendCertsFromPEM(pemBytes) {
+		t.Fatal("invalid bootstrap TLS certificate")
+	}
+	for {
+		conn, err := net.DialTimeout("tcp", cfg.Listen, 100*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("certificate-only daemon did not listen")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	rcfg := remote.Config{
+		Address: cfg.Listen, Security: remote.SecurityTLS, Timeout: time.Second,
+		TLS: &tls.Config{ServerName: "execenv", RootCAs: roots, MinVersion: tls.VersionTLS13},
+	}
+	if rejected, err := remote.New(rcfg); err == nil {
+		_ = rejected.Close()
+		t.Fatal("daemon accepted a connection without a verified client certificate")
+	}
+	rcfg.TLS.Certificates = []tls.Certificate{cert}
+	client, err := remote.New(rcfg)
+	if err != nil {
+		t.Fatalf("verified client failed authentication: %v", err)
+	}
+	defer client.Close()
+	if _, err := client.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func selfSignedClientCertificate(t *testing.T) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true, IsCA: true,
+	}
+	signed, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{signed}, PrivateKey: key}
+
+}
+
+func TestBootstrapFetchesVerifiedDaemon(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		offline      bool
+		explicit     bool
+		architecture uint16
+		badChecksum  bool
+		wantError    string
+	}{
+		{name: "fresh download"},
+		{name: "bad checksum", badChecksum: true, wantError: "checksum mismatch"},
+		{name: "wrong architecture", architecture: elfMachineARM, wantError: "amd64"},
+		{name: "offline missing", offline: true, wantError: "--execenv"},
+		{name: "offline explicit", offline: true, explicit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testOpts(t, t.TempDir())
+			body := linuxAMD64ELF("tagged-bootstrap")
+			if tc.architecture != 0 {
+				binary.LittleEndian.PutUint16(body[18:20], tc.architecture)
+			}
+			sum := hashBytes(body)
+			if tc.badChecksum {
+				sum = hashBytes(nil)
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("/execenv", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) })
+			mux.HandleFunc("/SHA256SUMS", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, sum+"  execenv\n") })
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			opts.Execenv = ""
+			opts.NoFetch, opts.ReleaseURL = tc.offline, server.URL
+			if err := os.Remove(opts.execenvPath()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.explicit {
+				opts.Execenv = filepath.Join(t.TempDir(), "operator-daemon")
+				mustWrite(t, opts.Execenv, body, 0o600)
+			}
+			err := Bootstrap(opts, io.Discard)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || fileExists(opts.execenvPath()) {
+					t.Fatalf("bootstrap failure = %v", err)
+				}
+				return
+			}
+			if err != nil || !executable(opts.execenvPath()) || !fileMatches(opts.execenvPath(), sum) {
+				t.Fatalf("verified executable was not installed: %v", err)
+			}
+			server.Close()
+			opts.Execenv = ""
+			if err := Bootstrap(opts, io.Discard); err != nil {
+				t.Fatalf("repeat bootstrap required the release fixture: %v", err)
+			}
+		})
 	}
 }

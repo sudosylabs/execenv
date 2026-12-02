@@ -4,6 +4,7 @@ package isolated
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -112,7 +113,11 @@ func TestDeniedDestinationUnreachableFromGuestSide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(att.close)
+	t.Cleanup(func() {
+		if err := att.close(); err != nil {
+			t.Error(err)
+		}
+	})
 
 	if err := guestDial(ns, "10.230.7.1", allowPort); err != nil {
 		t.Fatalf("guest cannot reach allowed dest: %v", err)
@@ -355,5 +360,43 @@ func TestGrantLinkRejectsAnOverlappingHostSubnet(t *testing.T) {
 	}
 	if addressInUse(att, []net.Addr{other}) {
 		t.Fatal("unrelated subnet prevented assignment")
+	}
+}
+
+func TestOwnedFirewallCleanupRetriesFailedDeletion(t *testing.T) {
+	owned := "fixture"
+	chain := "Efixture"
+	neighbor := "neighbor"
+	remaining := map[string]bool{
+		"-D FORWARD -i fixture -j Efixture":                                          true,
+		"-D FORWARD -o fixture -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT": true,
+		"-D INPUT -i fixture -j Efixture":                                            true,
+		"-F Efixture":                                                                true,
+		"-X Efixture":                                                                true,
+		neighbor:                                                                     true,
+	}
+	failed := false
+	deny := "-D INPUT -i fixture -j Efixture"
+	run := func(args ...string) error {
+		op := strings.Join(args, " ")
+		if op == deny && !failed {
+			failed = true
+			return errors.New("injected command failure")
+		}
+		if !remaining[op] {
+			return errors.New("Bad rule (does a matching rule exist in that chain?)")
+		}
+		delete(remaining, op)
+		return nil
+	}
+	att := &netAttach{cleanup: func() error { return removeFilterWith(run, owned, chain) }}
+	if err := att.close(); err == nil || !remaining[deny] || !remaining[neighbor] {
+		t.Fatalf("partial cleanup = %v, resources %v", err, remaining)
+	}
+	if err := att.close(); err != nil || len(remaining) != 1 || !remaining[neighbor] {
+		t.Fatalf("retried cleanup = %v, resources %v", err, remaining)
+	}
+	if att.cleanup != nil {
+		t.Fatal("successful cleanup remained pending")
 	}
 }

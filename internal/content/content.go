@@ -95,7 +95,7 @@ func (s *Store) Place(b Blob, dest string, mode os.FileMode) error {
 		return err
 	}
 	defer src.Close()
-	tmp := filepath.Join(filepath.Dir(dest), "."+filepath.Base(dest)+".execenv-"+rand.Text())
+	tmp := filepath.Join(filepath.Dir(dest), ".execenv-"+rand.Text())
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return diskError(err)

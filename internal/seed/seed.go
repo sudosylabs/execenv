@@ -8,6 +8,7 @@
 package seed
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -29,9 +30,19 @@ type Store struct {
 	dir string
 	// Prepare, when set, runs on a freshly unpacked seed's directory before
 	// it is published, to build whatever the adapter needs from the tree.
-	Prepare func(dir string) error
+	Prepare func(context.Context, string, func(int64) error) error
 
-	mu sync.Mutex
+	mu      sync.Mutex
+	budget  Budget
+	staging Budget
+	uploads int
+}
+
+// Budget bounds the expanded payload, additional preparation files, and
+// manifest entries held by all in-progress uploads on this host.
+type Budget struct {
+	Bytes   int64
+	Entries int64
 }
 
 const (
@@ -41,7 +52,16 @@ const (
 )
 
 // Open returns the store in dir, creating it and clearing unfinished stages.
-func Open(dir string) (*Store, error) {
+func Open(dir string, budget Budget) (*Store, error) {
+	if budget.Bytes < 0 || budget.Entries < 0 {
+		return nil, execenv.ErrInvalid
+	}
+	if budget.Bytes == 0 {
+		budget.Bytes = 4 << 30
+	}
+	if budget.Entries == 0 {
+		budget.Entries = 100_000
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -51,10 +71,12 @@ func Open(dir string) (*Store, error) {
 	}
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), stagePref) {
-			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return &Store{dir: dir}, nil
+	return &Store{dir: dir, budget: budget}, nil
 }
 
 // Dir is where seed digest is kept, existing or not.
@@ -81,18 +103,62 @@ func (s *Store) Get(digest string) (execenv.Seed, error) {
 
 // Put unpacks archive as seed digest. A seed already held is returned at
 // once, without reading the archive.
-func (s *Store) Put(digest string, r io.Reader) (execenv.Seed, error) {
+func (s *Store) Put(ctx context.Context, digest string, r io.Reader) (result execenv.Seed, resultErr error) {
 	if execenv.ValidateSeedDigest(digest) != nil || r == nil {
 		return execenv.Seed{}, execenv.ErrInvalid
 	}
 	if held, err := s.Get(digest); err == nil {
 		return held, nil
 	}
-	stage, err := os.MkdirTemp(s.dir, stagePref)
+	if err := ctx.Err(); err != nil {
+		return execenv.Seed{}, err
+	}
+	// Bound simultaneous stages even when their manifests are empty or their
+	// clients have yet to send the first entry.
+	s.mu.Lock()
+	if s.uploads >= 32 {
+		s.mu.Unlock()
+		return execenv.Seed{}, execenv.ErrQuota
+	}
+	s.uploads++
+	s.mu.Unlock()
+	var used Budget
+	var stage string
+	defer func() {
+		if stage != "" {
+			if err := os.RemoveAll(stage); err != nil {
+				// Keep accounting for an unfinished stage until it can be
+				// reclaimed by recovery.
+				resultErr = errors.Join(resultErr, err)
+				return
+			}
+		}
+		s.mu.Lock()
+		s.uploads--
+		s.staging.Bytes -= used.Bytes
+		s.staging.Entries -= used.Entries
+		s.mu.Unlock()
+	}()
+	reserve := func(bytes, entries int64) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if bytes < 0 || bytes > s.budget.Bytes-s.staging.Bytes || entries > s.budget.Entries-s.staging.Entries {
+			return execenv.ErrQuota
+		}
+		used.Bytes += bytes
+		used.Entries += entries
+		s.staging.Bytes += bytes
+		s.staging.Entries += entries
+		return nil
+	}
+	var err error
+	stage, err = os.MkdirTemp(s.dir, stagePref)
 	if err != nil {
 		return execenv.Seed{}, content.DiskError(err)
 	}
-	defer os.RemoveAll(stage)
 	tree := filepath.Join(stage, treeName)
 	if err := os.Mkdir(tree, 0o755); err != nil {
 		return execenv.Seed{}, content.DiskError(err)
@@ -103,7 +169,10 @@ func (s *Store) Put(digest string, r io.Reader) (execenv.Seed, error) {
 	}
 	defer root.Close()
 	record := execenv.Seed{Digest: digest}
-	got, err := archive.Read(r, func(e archive.Entry, body io.Reader) error {
+	got, err := archive.Read(cancelReader{ctx: ctx, r: r}, func(e archive.Entry, body io.Reader) error {
+		if err := reserve(e.Size, 1); err != nil {
+			return err
+		}
 		record.Entries++
 		if e.Dir {
 			return content.DiskError(root.Mkdir(e.Path, 0o755))
@@ -123,6 +192,9 @@ func (s *Store) Put(digest string, r io.Reader) (execenv.Seed, error) {
 		record.Bytes += n
 		return content.DiskError(err)
 	})
+	if err := ctx.Err(); err != nil {
+		return execenv.Seed{}, err
+	}
 	if err != nil {
 		if errors.Is(err, execenv.ErrQuota) {
 			return execenv.Seed{}, err
@@ -133,13 +205,16 @@ func (s *Store) Put(digest string, r io.Reader) (execenv.Seed, error) {
 		return execenv.Seed{}, execenv.ErrInvalid
 	}
 	if s.Prepare != nil {
-		if err := s.Prepare(stage); err != nil {
+		if err := s.Prepare(ctx, stage, func(bytes int64) error { return reserve(bytes, 0) }); err != nil {
 			return execenv.Seed{}, err
 		}
 	}
 	raw, _ := json.Marshal(record)
 	if err := os.WriteFile(filepath.Join(stage, recordName), raw, 0o600); err != nil {
 		return execenv.Seed{}, content.DiskError(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return execenv.Seed{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -149,6 +224,7 @@ func (s *Store) Put(digest string, r io.Reader) (execenv.Seed, error) {
 	if err := os.Rename(stage, s.Dir(digest)); err != nil {
 		return execenv.Seed{}, err
 	}
+	stage = ""
 	return record, nil
 }
 
@@ -176,4 +252,16 @@ func (s *Store) Delete(digest string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return os.RemoveAll(s.Dir(digest))
+}
+
+type cancelReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r cancelReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
 }

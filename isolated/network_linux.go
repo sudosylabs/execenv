@@ -3,6 +3,7 @@
 package isolated
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -40,12 +41,9 @@ func setupAllowlist(id execenv.ID, dests []string) (*netAttach, error) {
 	if err := runIP("tuntap", "add", "dev", att.Dev, "mode", "tap"); err != nil {
 		return nil, err
 	}
-	cleanup := []func(){func() { _ = runIP("link", "delete", att.Dev) }}
+	tap := func() error { return deleteTap(runIP, att.Dev) }
 	fail := func(err error) (*netAttach, error) {
-		for i := len(cleanup) - 1; i >= 0; i-- {
-			cleanup[i]()
-		}
-		return nil, err
+		return failedAttach(&att, tap, err)
 	}
 	if err := runIP("addr", "add", fmt.Sprintf("%s/%d", att.HostIP, att.Prefix), "dev", att.Dev); err != nil {
 		return fail(err)
@@ -53,7 +51,7 @@ func setupAllowlist(id execenv.ID, dests []string) (*netAttach, error) {
 	if err := runIP("link", "set", "dev", att.Dev, "up"); err != nil {
 		return fail(err)
 	}
-	return guardAttach(att, allow, cleanup)
+	return guardAttach(att, allow, tap)
 }
 
 func addressInUse(att netAttach, addrs []net.Addr) bool {
@@ -74,43 +72,62 @@ func addressInUse(att netAttach, addrs []net.Addr) bool {
 
 // guardAttach installs the per-grant filter and NAT on the host end of a
 // grant's link. Failure unwinds everything, including cleanup's steps.
-func guardAttach(att netAttach, allow []net.IPNet, cleanup []func()) (*netAttach, error) {
-	fail := func(err error) (*netAttach, error) {
-		for i := len(cleanup) - 1; i >= 0; i-- {
-			cleanup[i]()
+func guardAttach(att netAttach, allow []net.IPNet, tap func() error) (*netAttach, error) {
+	cleanup := func() error {
+		if tap != nil {
+			if err := tap(); err != nil {
+				return err
+			}
+			tap = nil
 		}
-		return nil, err
+		return releaseRules(att)
 	}
+	fail := func(err error) (*netAttach, error) { return failedAttach(&att, cleanup, err) }
 	if err := enableSysctl("/proc/sys/net/ipv6/conf/" + att.Dev + "/disable_ipv6"); err != nil {
 		return fail(err)
 	}
-	chain := filterChain(att.Dev)
-	if err := installFilter(att.Dev, chain, allow); err != nil {
+	if err := installFilter(att.Dev, filterChain(att.Dev), allow); err != nil {
 		return fail(err)
 	}
-	cleanup = append(cleanup, func() { _ = removeFilter(att.Dev, chain) })
-	guestNet := fmt.Sprintf("%s/%d", att.HostIP, att.Prefix)
 	if err := enableSysctl("/proc/sys/net/ipv4/ip_forward"); err != nil {
 		return fail(err)
 	}
-	if err := installNAT(guestNet, allow); err != nil {
+	if err := installNAT(fmt.Sprintf("%s/%d", att.HostIP, att.Prefix), allow); err != nil {
 		return fail(err)
 	}
-	cleanup = append(cleanup, func() { _ = removeNAT(guestNet, allow) })
-	att.cleanup = func() {
-		for i := len(cleanup) - 1; i >= 0; i-- {
-			cleanup[i]()
-		}
-	}
+	att.cleanup = cleanup
 	return &att, nil
 }
 
-// releaseAttach removes an adopted grant's tap, filter and NAT by the names
-// and rules guardAttach made for it.
-func releaseAttach(att *netAttach) {
-	_ = removeFilter(att.Dev, filterChain(att.Dev))
-	_ = removeNAT(fmt.Sprintf("%s/%d", att.HostIP, att.Prefix), att.Allow)
-	_ = runIP("link", "delete", att.Dev)
+func failedAttach(att *netAttach, cleanup func() error, cause error) (*netAttach, error) {
+	att.cleanup = cleanup
+	if err := att.close(); err != nil {
+		return att, errors.Join(cause, err)
+	}
+	return nil, cause
+}
+
+func releaseRules(att netAttach) error {
+	return errors.Join(
+		removeFilter(att.Dev, filterChain(att.Dev)),
+		removeNAT(fmt.Sprintf("%s/%d", att.HostIP, att.Prefix), att.Allow),
+	)
+}
+
+// releaseAttach uses the same ownership boundaries for an adopted grant.
+func releaseAttach(att *netAttach) error {
+	if err := deleteTap(runIP, att.Dev); err != nil {
+		return err
+	}
+	return releaseRules(*att)
+}
+
+func deleteTap(run func(...string) error, dev string) error {
+	err := run("link", "delete", dev)
+	if err != nil && strings.Contains(err.Error(), "Cannot find device") {
+		return nil
+	}
+	return err
 }
 
 // cleanStaleLinks removes what a crashed daemon's allowlist grants left on
@@ -118,9 +135,10 @@ func releaseAttach(att *netAttach) {
 // INPUT jumps, and grant MASQUERADE rules. NAT rules are found by listing,
 // not rebuilt from configuration, so they are removed even if the operator
 // allowlist changed across the restart. Only names and rules in exactly the
-// shape this package creates are touched. Failures are ignored: a missing
-// tool or rule leaves nothing to clean.
-func cleanStaleLinks(adopted []*netAttach) {
+// shape this package creates are touched. An identified deletion failure
+// stops recovery so the daemon can retry before admitting new grants.
+func cleanStaleLinks(adopted []*netAttach) error {
+	var result error
 	keep := map[string]bool{}
 	var keepNets []string
 	for _, att := range adopted {
@@ -137,24 +155,30 @@ func cleanStaleLinks(adopted []*netAttach) {
 			}
 		}
 	}
+	// Never leave a stale tap connected after removing its filter.
+	for dev := range devs {
+		if err := deleteTap(runIP, dev); err != nil {
+			return err
+		}
+	}
 	if out, err := exec.Command("iptables", "-S").Output(); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			if dev, ok := staleGrantChain(line); ok && !keep[dev] {
-				_ = removeFilter(dev, filterChain(dev))
+				result = errors.Join(result, removeFilter(dev, filterChain(dev)))
 			}
 		}
 	}
 	if out, err := exec.Command("iptables", "-t", "nat", "-S", "POSTROUTING").Output(); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			if args, ok := staleGrantNAT(line); ok && !mentionsAny(line, keepNets) {
-				_ = runIPTables(args...)
+				result = errors.Join(result, deleteRule(runIPTables, args...))
 			}
 		}
 	}
 	for dev := range devs {
-		_ = removeFilter(dev, filterChain(dev))
-		_ = runIP("link", "delete", dev)
+		result = errors.Join(result, removeFilter(dev, filterChain(dev)))
 	}
+	return result
 }
 
 func mentionsAny(line string, prefixes []string) bool {
@@ -206,10 +230,11 @@ func installNAT(guestNet string, allow []net.IPNet) error {
 }
 
 func removeNAT(guestNet string, allow []net.IPNet) error {
+	var result error
 	for _, n := range allow {
-		_ = runIPTables("-t", "nat", "-D", "POSTROUTING", "-s", guestNet, "-d", n.String(), "-j", "MASQUERADE")
+		result = errors.Join(result, deleteRule(runIPTables, "-t", "nat", "-D", "POSTROUTING", "-s", guestNet, "-d", n.String(), "-j", "MASQUERADE"))
 	}
-	return nil
+	return result
 }
 
 func enableSysctl(path string) error {
@@ -220,16 +245,37 @@ func enableSysctl(path string) error {
 }
 
 func removeFilter(iface, chain string) error {
-	_ = runIPTables("-D", "FORWARD", "-i", iface, "-j", chain)
-	_ = runIPTables("-D", "FORWARD", "-o", iface, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
-	_ = runIPTables("-D", "INPUT", "-i", iface, "-j", chain)
-	_ = runIPTables("-F", chain)
-	_ = runIPTables("-X", chain)
-	return nil
+	return removeFilterWith(runIPTables, iface, chain)
+}
+
+func removeFilterWith(run func(...string) error, iface, chain string) error {
+	return errors.Join(
+		deleteRule(run, "-D", "FORWARD", "-i", iface, "-j", chain),
+		deleteRule(run, "-D", "FORWARD", "-o", iface, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"),
+		deleteRule(run, "-D", "INPUT", "-i", iface, "-j", chain),
+		deleteRule(run, "-F", chain),
+		deleteRule(run, "-X", chain),
+	)
+}
+
+func deleteRule(run func(...string) error, args ...string) error {
+	err := run(args...)
+	if err == nil {
+		return nil
+	}
+	for _, absent := range []string{"Bad rule (does a matching rule exist", "No chain/target/match by that name", "Chain '"} {
+		message := err.Error()
+		if strings.Contains(message, absent) && (absent != "Chain '" || strings.Contains(message, "does not exist")) {
+			return nil
+		}
+	}
+	return err
 }
 
 func runIP(args ...string) error {
-	out, err := exec.Command("ip", args...).CombinedOutput()
+	cmd := exec.Command("ip", args...)
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("ip %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
 	}
@@ -237,7 +283,9 @@ func runIP(args ...string) error {
 }
 
 func runIPTables(args ...string) error {
-	out, err := exec.Command("iptables", args...).CombinedOutput()
+	cmd := exec.Command("iptables", args...)
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("iptables %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
 	}

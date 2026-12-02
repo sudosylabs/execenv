@@ -70,7 +70,7 @@ func installImage(opts Options, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	image, err := prepareCatalogImage(opts, base, idx.Kernel, entry.ID, entry.Rootfs, entry.Hash, doc.Images)
+	image, err := prepareCatalogImage(opts, base, idx.Kernel, entry, doc.Images)
 	if err != nil {
 		return "", wrap("install", err)
 	}

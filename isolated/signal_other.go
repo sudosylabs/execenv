@@ -8,7 +8,7 @@ import (
 	"github.com/sudosylabs/execenv"
 )
 
-func signalProcess(context.Context, int, bool) error { return execenv.ErrUnavailable }
+func signalProcess(context.Context, int, uint64, bool) error { return execenv.ErrUnavailable }
 
 // procStart is unknown off Linux: no machine there is ever adopted.
 func procStart(int) (uint64, bool) { return 0, false }
@@ -18,3 +18,5 @@ func watchExit(int, uint64) <-chan struct{} {
 	close(done)
 	return done
 }
+
+func killProcess(int, uint64) error { return execenv.ErrUnavailable }

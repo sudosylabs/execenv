@@ -92,11 +92,11 @@ func (m *monitor) resumeMachine(ctx context.Context) error {
 }
 
 // save writes the paused machine's state and memory into the jail root.
-func (m *monitor) save(ctx context.Context) error {
+func (m *monitor) save(ctx context.Context, state, memory string) error {
 	return m.put(ctx, "/snapshot/create", map[string]any{
 		"snapshot_type": "Full",
-		"snapshot_path": inside(jailState),
-		"mem_file_path": inside(jailMemory),
+		"snapshot_path": inside(state),
+		"mem_file_path": inside(memory),
 	})
 }
 

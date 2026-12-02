@@ -90,19 +90,20 @@ func Upgrade(opts Options, stdout io.Writer) error {
 		need = append(need, stagedFile{name: name, dest: dest, tmp: filepath.Join(stage, name), want: want})
 	}
 	for _, item := range need {
-		if err := fetchURL(base+"/"+item.name, item.tmp); err != nil {
+		if err := stageReleaseBinary(base, item); err != nil {
 			return err
-		}
-		if err := verifyChecksum(item.tmp, item.want); err != nil {
-			return err
-		}
-		if err := requireLinuxAMD64(item.tmp); err != nil {
-			return err
-		}
-		if err := os.Chmod(item.tmp, 0o755); err != nil {
-			return wrap("upgrade", err)
 		}
 	}
+	runtimeChanged := false
+	if doc.Runtime != "" || doc.Supervisor != "" {
+		pair, err := opts.prepareRuntime(doc.Runtime, doc.Supervisor)
+		if err != nil {
+			return err
+		}
+		runtimeChanged = pair.runtime != doc.Runtime || pair.supervisor != doc.Supervisor
+		doc.Runtime, doc.Supervisor = pair.runtime, pair.supervisor
+	}
+
 	var images []string
 	for i, current := range doc.Images {
 		entry, _ := idx.lookup(current.ID)
@@ -111,7 +112,7 @@ func Upgrade(opts Options, stdout io.Writer) error {
 				continue
 			}
 		}
-		next, err := prepareCatalogImage(opts, base, idx.Kernel, entry.ID, entry.Rootfs, entry.Hash, doc.Images)
+		next, err := prepareCatalogImage(opts, base, idx.Kernel, entry, doc.Images)
 		if err != nil {
 			return err
 		}
@@ -124,13 +125,20 @@ func Upgrade(opts Options, stdout io.Writer) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return wrap("upgrade", err)
 	}
-	if len(need) == 0 && len(images) == 0 && !pending {
+	if len(need) == 0 && len(images) == 0 && !runtimeChanged && !pending {
 		if stdout != nil {
 			fmt.Fprintln(stdout, "upgraded=already current")
 		}
 		return nil
 	}
-	drained, err := opts.checkUpgrade(true)
+	safe := opts
+	if runtimeChanged {
+		if _, err := opts.runtimeActivation(); err != nil {
+			return err
+		}
+		safe.Force = false
+	}
+	drained, err := safe.checkUpgrade(true)
 	if err != nil {
 		if drained && !pending {
 			_, _ = opts.operate(daemon.OperatorUndrain)
@@ -179,7 +187,7 @@ func Upgrade(opts Options, stdout io.Writer) error {
 		published++
 		replaced = append(replaced, item.name)
 	}
-	if len(images) > 0 {
+	if len(images) > 0 || runtimeChanged {
 		if err := daemon.Save(opts.configPath(), doc); err != nil {
 			return restore(err)
 		}
@@ -196,6 +204,9 @@ func Upgrade(opts Options, stdout io.Writer) error {
 		return wrap("upgrade", err)
 	}
 	if stdout != nil {
+		if runtimeChanged {
+			replaced = append(replaced, "runtime")
+		}
 		if len(replaced)+len(images) == 0 {
 			fmt.Fprintln(stdout, "upgraded=restarted")
 		} else {
@@ -203,6 +214,19 @@ func Upgrade(opts Options, stdout io.Writer) error {
 		}
 	}
 	return nil
+}
+
+func (o Options) runtimeActivation() (bool, error) {
+	if o.unitActive() {
+		return true, nil
+	}
+	if _, err := o.operate(daemon.OperatorStatus); err == nil {
+		if o.Reload == nil {
+			return false, fmt.Errorf("drain and stop the externally run daemon before changing the runtime")
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 // checkUpgrade requires a drained host at publication. It reports whether
@@ -247,10 +271,11 @@ func (o Options) checkUpgrade(drain bool) (bool, error) {
 
 // prepareCatalogImage verifies a release pair before publishing its directory.
 // Existing paths are immutable while any catalog or grant can use them.
-func prepareCatalogImage(opts Options, base, kernelName, id, rootfsName, hash string, installed []daemon.Image) (daemon.Image, error) {
+func prepareCatalogImage(opts Options, base, kernelName string, entry IndexImage, installed []daemon.Image) (daemon.Image, error) {
 	dir := filepath.Join(opts.State, "images")
+	hash := entry.Hash
 	dest := filepath.Join(dir, hash)
-	image := daemon.Image{ID: id, Kernel: filepath.Join(dest, "kernel"), Rootfs: filepath.Join(dest, "rootfs"), Hash: hash}
+	image := daemon.Image{ID: entry.ID, Kernel: filepath.Join(dest, "kernel"), Rootfs: filepath.Join(dest, "rootfs"), Hash: hash}
 	if got, err := isolated.Digest(image.Kernel, image.Rootfs); err == nil && got == hash {
 		return image, nil
 	}
@@ -269,7 +294,7 @@ func prepareCatalogImage(opts Options, base, kernelName, id, rootfsName, hash st
 	}()
 	stagedKernel := filepath.Join(stage, "kernel")
 	stagedRootfs := filepath.Join(stage, "rootfs")
-	if err := fetchURL(base+"/"+url.PathEscape(filepath.Base(rootfsName)), stagedRootfs); err != nil {
+	if err := entry.fetchRootfs(base, stagedRootfs); err != nil {
 		return daemon.Image{}, err
 	}
 	// A local kernel is safe to reuse only if it verifies with this rootfs.
@@ -307,6 +332,19 @@ func prepareCatalogImage(opts Options, base, kernelName, id, rootfsName, hash st
 
 type stagedFile struct {
 	name, dest, tmp, want, backup string
+}
+
+func stageReleaseBinary(base string, item stagedFile) error {
+	if err := fetchURL(base+"/"+item.name, item.tmp); err != nil {
+		return err
+	}
+	if err := verifyChecksum(item.tmp, item.want); err != nil {
+		return err
+	}
+	if err := requireLinuxAMD64(item.tmp); err != nil {
+		return err
+	}
+	return os.Chmod(item.tmp, 0o755)
 }
 
 func restoreBinaries(items []stagedFile) error {

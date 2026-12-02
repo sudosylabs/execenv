@@ -4,40 +4,49 @@ package isolated
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/sudosylabs/execenv"
+	"golang.org/x/sys/unix"
 )
 
 // SIGSTOP applies to the entire thread group, including every execution
 // thread. A successful signal send is not a suspension acknowledgement.
-func signalProcess(ctx context.Context, pid int, pause bool) error {
-	if pid <= 0 {
-		return execenv.ErrUnavailable
+func signalProcess(ctx context.Context, pid int, start uint64, pause bool) error {
+	fd, err := openVerifiedPID(pid, start, procStart)
+	if err != nil {
+		return errors.Join(execenv.ErrUnavailable, err)
 	}
+	defer unix.Close(fd)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	sig := syscall.SIGCONT
-	if pause {
-		sig = syscall.SIGSTOP
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if err := syscall.Kill(pid, sig); err != nil {
+	sig := unix.SIGCONT
+	if pause {
+		sig = unix.SIGSTOP
+	}
+	if err := unix.PidfdSendSignal(fd, sig, nil, 0); err != nil {
 		return err
 	}
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for {
+		if now, ok := procStart(pid); !ok || now != start {
+			return execenv.ErrUnavailable
+		}
 		confirmed, err := processState(pid, pause)
 		if err != nil {
 			return execenv.ErrUnavailable
 		}
 		if confirmed {
-			return nil
+			return unix.PidfdSendSignal(fd, 0, nil, 0)
 		}
 		select {
 		case <-ctx.Done():
@@ -45,6 +54,21 @@ func signalProcess(ctx context.Context, pid int, pause bool) error {
 		case <-tick.C:
 		}
 	}
+}
+
+func killProcess(pid int, start uint64) error {
+	fd, err := openVerifiedPID(pid, start, procStart)
+	if errors.Is(err, os.ErrProcessDone) || errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); !errors.Is(err, unix.ESRCH) {
+		return err
+	}
+	return nil
 }
 
 func processState(pid int, stopped bool) (bool, error) {

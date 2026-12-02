@@ -83,7 +83,7 @@ func newBootstrap(opts *ctl.Options) *cobra.Command {
 	cmd.Flags().Int64Var(&opts.Capacity.DiskBytes, "disk-bytes", 0, "workspace disk the host gives grants in all (default: 90% of free space)")
 	cmd.Flags().StringVar(&opts.Execenv, "execenv", opts.Execenv, "linux execenv binary to install")
 	cmd.Flags().BoolVar(&opts.NoStart, "no-start", false, "write the unit but do not enable it")
-	cmd.Flags().BoolVar(&opts.NoFetch, "no-fetch", false, "do not download missing runtime or supervisor binaries")
+	cmd.Flags().BoolVar(&opts.NoFetch, "no-fetch", false, "use an installed or explicit daemon and an installed runtime pair")
 	cmd.Flags().BoolVar(&opts.Insecure, "insecure", false, "write insecure_local instead of TLS")
 	return cmd
 }

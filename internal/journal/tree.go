@@ -118,19 +118,23 @@ func stash(path string) (undo func() error, side string, err error) {
 		return nil, "", err
 	}
 	dir := filepath.Dir(path)
-	tmp, err := os.MkdirTemp(dir, "."+filepath.Base(path)+"-")
+	tmp, err := os.MkdirTemp(dir, ".execenv-rollback-")
 	if err != nil {
 		return nil, "", err
 	}
-	if err := os.Remove(tmp); err != nil {
-		return nil, "", err
-	}
-	if err := os.Rename(path, tmp); err != nil {
+	saved := filepath.Join(tmp, "entry")
+	if err := os.Rename(path, saved); err != nil {
+		_ = os.Remove(tmp)
 		return nil, "", err
 	}
 	return func() error {
-		_ = os.RemoveAll(path)
-		return os.Rename(tmp, path)
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+		if err := os.Rename(saved, path); err != nil {
+			return err
+		}
+		return os.Remove(tmp)
 	}, tmp, nil
 }
 

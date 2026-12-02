@@ -2,10 +2,15 @@ package remote
 
 import (
 	"context"
+	"errors"
+	"net"
+	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/memory"
 )
 
 type retiringEnv struct {
@@ -48,4 +53,104 @@ func TestRegistryForgetsOnlyTheRetiredEpoch(t *testing.T) {
 			t.Fatalf("retirement dropped the control receipt: %+v", receipt)
 		}
 	})
+}
+
+func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		name := "live"
+		if lost {
+			name = "lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
+			if err != nil {
+				t.Fatal(err)
+			}
+			serve := func(address string) (string, func()) {
+				ln, err := net.Listen("tcp", address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sc, stop := context.WithCancel(ctx)
+				done := make(chan error, 1)
+				go func() {
+					done <- Serve(sc, ln, host, ServerConfig{Security: SecurityInsecureLocal, Token: []byte("fixture")})
+				}()
+				return ln.Addr().String(), sync.OnceFunc(func() { stop(); <-done })
+			}
+			addr, stop := serve("127.0.0.1:0")
+			defer stop()
+			client, err := New(Config{Address: addr, Security: SecurityInsecureLocal, Token: []byte("fixture")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			spec := execenv.Spec{ID: "restart", Image: "default"}
+			env, err := client.Ensure(ctx, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			local, err := host.LookupEpoch(spec.ID, env.Epoch())
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, err := env.ControlStatus(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status.Fence.FenceRevision++
+			if _, err := env.Control(ctx, execenv.ControlRequest{Fence: status.Fence, State: execenv.ControlRunning}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := env.Start(ctx, status.Fence, execenv.ProcessSpec{
+				Tag: "live", PTY: &execenv.Window{Rows: 24, Cols: 80},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			stop()
+			for _, transport := range client.transports {
+				transport.CloseIdleConnections()
+			}
+			if lost && !host.Lose(spec.ID) {
+				t.Fatal("failed to record the lost occupancy")
+			}
+			_, stopNext := serve(addr)
+			defer stopNext()
+			got, err := env.Process(ctx, "live")
+			if lost {
+				if !errors.Is(err, execenv.ErrLost) {
+					t.Fatalf("recovered process read = %v, want ErrLost", err)
+				}
+			} else if err != nil || !got.Running {
+				t.Fatalf("recovered process not running: %+v, %v", got, err)
+			}
+			if err := env.Revoke(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := local.Process(ctx, "live"); !errors.Is(err, execenv.ErrRevoked) && !errors.Is(err, execenv.ErrLost) {
+				t.Fatalf("old process call after revoke = %v", err)
+			}
+			if list, err := host.ListGrants(ctx); err != nil || len(list) != 0 {
+				t.Fatalf("grants after revoke: %+v, %v", list, err)
+			}
+			if report, err := host.Ready(ctx); err != nil || report.MemoryBytes.Reserved != 0 {
+				t.Fatalf("reservation after revoke: %+v, %v", report.MemoryBytes, err)
+			}
+			next, err := client.Ensure(ctx, spec)
+			if err != nil || next.Epoch() == env.Epoch() {
+				t.Fatalf("replacement ensure: %v", err)
+			}
+			// A second independent handle must reach the server with the old epoch.
+			stale := &remoteEnv{client: client, id: spec.ID, epoch: env.Epoch()}
+			if err := stale.Revoke(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := next.ControlStatus(ctx); err != nil {
+				t.Fatalf("stale revoke removed the replacement: %v", err)
+			}
+			_ = next.Revoke(ctx)
+		})
+	}
 }

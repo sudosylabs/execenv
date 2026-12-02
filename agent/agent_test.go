@@ -13,8 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
+
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/agent"
+	guestv1 "github.com/sudosylabs/execenv/internal/gen/execenv/guest/v1"
+	"github.com/sudosylabs/execenv/internal/gen/execenv/guest/v1/guestv1connect"
 	"github.com/sudosylabs/execenv/internal/procs"
 )
 
@@ -149,10 +153,17 @@ func TestGuestInputAcknowledgementIsRetryable(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = proc.Signal(execenv.SignalKill) })
 	data := []byte("acknowledged")
-	for range 2 {
-		offset, err := proc.WriteInput(t.Context(), 0, data)
-		if err != nil || offset != uint64(len(data)) {
-			t.Fatalf("acknowledged offset = %d, %v", offset, err)
+	for _, tc := range []struct {
+		data []byte
+		want execenv.InputWrite
+	}{
+		{data, execenv.InputWrite{From: 0, To: uint64(len(data))}},
+		{data, execenv.InputWrite{From: uint64(len(data)), To: uint64(len(data))}},
+		{data[:2], execenv.InputWrite{From: uint64(len(data)), To: uint64(len(data))}},
+	} {
+		got, err := proc.WriteInput(t.Context(), 0, tc.data)
+		if err != nil || got != tc.want {
+			t.Fatalf("input receipt = %+v, %v, want %+v", got, err, tc.want)
 		}
 	}
 	if err := proc.CloseInput(); err != nil {
@@ -474,4 +485,101 @@ func (f *fakeProcesses) Next() (execenv.ProcessEvent, error) {
 func (f *fakeProcesses) Close() error {
 	f.once.Do(func() { close(f.done) })
 	return nil
+}
+
+type lostFeedReply struct {
+	guestv1connect.AgentServiceClient
+	lost bool
+}
+
+func (f *lostFeedReply) Feed(ctx context.Context, req *connect.Request[guestv1.FeedRequest]) (*connect.Response[guestv1.FeedResponse], error) {
+	resp, err := f.AgentServiceClient.Feed(ctx, req)
+	if err == nil && !f.lost {
+		f.lost = true
+		return nil, connect.NewError(connect.CodeDeadlineExceeded, context.DeadlineExceeded)
+	}
+	return resp, err
+}
+
+func TestGuestInputRetryReportsOnlyNewlyAcceptedBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name, retry, expected string
+		want                  execenv.InputWrite
+	}{
+		{name: "full", retry: "abcdef", expected: "abcdef", want: execenv.InputWrite{From: 6, To: 6}},
+		{name: "shorter", retry: "abc", expected: "abcdef", want: execenv.InputWrite{From: 6, To: 6}},
+		{name: "overlap", retry: "abcdefghi", expected: "abcdefghi", want: execenv.InputWrite{From: 6, To: 9}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli, _ := startAgent(t)
+			agent.WrapWireForTest(cli, func(real guestv1connect.AgentServiceClient) guestv1connect.AgentServiceClient {
+				return &lostFeedReply{AgentServiceClient: real}
+			})
+			m := procs.New(cli.Start)
+			defer m.End(execenv.ErrRevoked)
+			if _, err := m.Start(t.Context(), execenv.ProcessSpec{Tag: "p", Argv: []string{"cat"}, Stdin: true}); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := m.WriteInput(t.Context(), "p", 0, []byte("abcdef")); err == nil || got != (execenv.InputWrite{}) {
+				t.Fatalf("uncertain write = %+v, %v", got, err)
+			}
+			got, err := m.WriteInput(t.Context(), "p", 0, []byte(tc.retry))
+			if err != nil || got != tc.want {
+				t.Fatalf("replayed input = %+v, %v, want %+v", got, err, tc.want)
+			}
+			if got.From < got.To && (got.To > uint64(len(tc.retry)) || tc.retry[got.From:got.To] != "ghi") {
+				t.Fatalf("receipt does not identify the suffix from this call: %+v", got)
+			}
+			if info, err := m.Process("p"); err != nil || info.Input != uint64(len(tc.expected)) {
+				t.Fatalf("input position = %d, %v", info.Input, err)
+			}
+			if err := m.CloseInput("p"); err != nil {
+				t.Fatal(err)
+			}
+			if got := drain(t, m, "p")[execenv.StreamStdout]; got != tc.expected {
+				t.Fatal("child did not receive exactly one copy")
+			}
+		})
+	}
+}
+
+type shortFeedReply struct {
+	guestv1connect.AgentServiceClient
+}
+
+func (f shortFeedReply) Feed(ctx context.Context, req *connect.Request[guestv1.FeedRequest]) (*connect.Response[guestv1.FeedResponse], error) {
+	if req.Msg.GetOffset() != 0 {
+		return f.AgentServiceClient.Feed(ctx, req)
+	}
+	msg := &guestv1.FeedRequest{Process: req.Msg.GetProcess(), Offset: 0, Data: req.Msg.GetData()[:2]}
+	resp, err := f.AgentServiceClient.Feed(ctx, connect.NewRequest(msg))
+	if err == nil {
+		resp.Msg.TimedOut = true
+	}
+	return resp, err
+}
+
+func TestGuestInputTimeoutReturnsKnownAcceptedPrefix(t *testing.T) {
+	cli, _ := startAgent(t)
+	agent.WrapWireForTest(cli, func(real guestv1connect.AgentServiceClient) guestv1connect.AgentServiceClient {
+		return shortFeedReply{AgentServiceClient: real}
+	})
+	m := procs.New(cli.Start)
+	defer m.End(execenv.ErrRevoked)
+	if _, err := m.Start(t.Context(), execenv.ProcessSpec{Tag: "p", Argv: []string{"cat"}, Stdin: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("abcde")
+	if got, err := m.WriteInput(t.Context(), "p", 0, raw); !errors.Is(err, context.DeadlineExceeded) || got != (execenv.InputWrite{From: 0, To: 2}) {
+		t.Fatalf("partial timeout receipt = %+v, %v", got, err)
+	}
+	if got, err := m.WriteInput(t.Context(), "p", 0, raw); err != nil || got != (execenv.InputWrite{From: 2, To: 5}) {
+		t.Fatalf("receipt after partial timeout = %+v, %v", got, err)
+	}
+	if err := m.CloseInput("p"); err != nil {
+		t.Fatal(err)
+	}
+	if got := drain(t, m, "p")[execenv.StreamStdout]; got != string(raw) {
+		t.Fatal("child did not receive exactly one copy")
+	}
 }

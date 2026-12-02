@@ -134,7 +134,12 @@ func httpClient(cfg Config, streamWindow int) (*http.Client, *http.Transport) {
 	if len(cfg.Token) > 0 {
 		rt = bearer{token: "Bearer " + string(cfg.Token), next: transport}
 	}
-	return &http.Client{Transport: rt}, transport
+	return &http.Client{
+		Transport: rt,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, transport
 }
 
 // bearer adds the token to every request. It never logs it.

@@ -26,7 +26,7 @@ const (
 )
 
 // prepareSeed turns a freshly unpacked seed into its disk image.
-func (l *processLauncher) prepareSeed(stage string) error {
+func (l *processLauncher) prepareSeed(ctx context.Context, stage string, reserve func(int64) error) error {
 	disk := filepath.Join(stage, seedDiskDir)
 	if err := os.Mkdir(disk, 0o755); err != nil {
 		return content.DiskError(err)
@@ -47,11 +47,18 @@ func (l *processLauncher) prepareSeed(stage string) error {
 	if err != nil {
 		return execenv.ErrUnavailable
 	}
+	imageBytes := seedImageBytes(size)
+	if err := reserve(imageBytes); err != nil {
+		return err
+	}
 	image := filepath.Join(stage, seedDiskName)
-	args := append(mkfsArgs(image)[:len(mkfsArgs(image))-1], "-d", disk, image, strconv.FormatInt(seedImageBytes(size)>>10, 10)+"k")
-	cmd := exec.Command(mkfs, args...)
+	args := append(mkfsArgs(image)[:len(mkfsArgs(image))-1], "-d", disk, image, strconv.FormatInt(imageBytes>>10, 10)+"k")
+	cmd := exec.CommandContext(ctx, mkfs, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return execenv.ErrUnavailable
 	}
 	// The image now holds the tree; the unpacked copy is no longer needed.
@@ -142,7 +149,7 @@ func (h *Host) PutSeed(ctx context.Context, digest string, archive io.Reader) (e
 	if err := ctx.Err(); err != nil {
 		return execenv.Seed{}, execenv.Error("put_seed", err)
 	}
-	seed, err := h.seeds.Put(digest, archive)
+	seed, err := h.seeds.Put(ctx, digest, archive)
 	if err != nil {
 		return execenv.Seed{}, execenv.Error("put_seed", err)
 	}

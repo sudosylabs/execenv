@@ -23,8 +23,8 @@ type Backend interface {
 	// Streams are the process's outputs: StreamPTY, or StreamStdout and
 	// StreamStderr. Each ends with io.EOF once the process closes it.
 	Streams() map[execenv.Stream]io.Reader
-	// WriteInput copies input and returns the acknowledged absolute offset.
-	WriteInput(ctx context.Context, offset uint64, data []byte) (uint64, error)
+	// WriteInput reports newly accepted input, or an empty range at the known position.
+	WriteInput(ctx context.Context, offset uint64, data []byte) (execenv.InputWrite, error)
 	CloseInput() error
 	Resize(ctx context.Context, w execenv.Window) error
 	Signal(s execenv.Signal) error
@@ -391,12 +391,15 @@ func (m *Manager) WriteInput(ctx context.Context, tag string, offset uint64, dat
 		return written, execenv.ErrClosed
 	}
 	rest := data[skip:]
-	next, err := p.backend.WriteInput(ctx, current, rest)
+	receipt, err := p.backend.WriteInput(ctx, current, rest)
+	if receipt.From < current || receipt.To < receipt.From ||
+		receipt.From < receipt.To && receipt.To-current > uint64(len(rest)) {
+		return written, execenv.ErrUnavailable
+	}
 	m.mu.Lock()
-	p.input = max(p.input, next)
-	written.To = p.input
+	p.input = receipt.To
 	m.mu.Unlock()
-	return written, err
+	return receipt, err
 }
 
 func (m *Manager) live(tag string) (*proc, error) {
@@ -522,6 +525,15 @@ func (m *Manager) Thaw() {
 
 // End kills every process and fails every call and attachment with cause.
 func (m *Manager) End(cause error) {
+	m.end(cause, true)
+}
+
+// Disconnect ends the host side when the owner is disposing of the backend.
+func (m *Manager) Disconnect(cause error) {
+	m.end(cause, false)
+}
+
+func (m *Manager) end(cause error, signal bool) {
 	m.mu.Lock()
 	if m.ended != nil {
 		m.mu.Unlock()
@@ -532,7 +544,7 @@ func (m *Manager) End(cause error) {
 	for _, p := range m.procs {
 		p.stopDeadlineLocked()
 		p.clearPendingLocked()
-		if p.backend != nil && !p.exited {
+		if signal && p.backend != nil && !p.exited {
 			backends = append(backends, p.backend)
 		}
 		p.cond.Broadcast()

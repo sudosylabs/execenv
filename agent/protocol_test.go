@@ -49,3 +49,12 @@ func TestVerifyRejectsAHelperWithoutTheJournal(t *testing.T) {
 		t.Fatalf("helper without the journal accepted: %v", err)
 	}
 }
+
+func TestVerifyInputReceiptsRequireNewGuestProtocol(t *testing.T) {
+	if err := verifyAgainst(t, otherHelper{protocol: 5, journal: true}); !errors.Is(err, execenv.ErrUnavailable) {
+		t.Fatalf("helper without per-feed receipts was accepted: %v", err)
+	}
+	if err := verifyAgainst(t, otherHelper{protocol: protocol, journal: true}); err != nil {
+		t.Fatalf("current guest helper negotiation: %v", err)
+	}
+}

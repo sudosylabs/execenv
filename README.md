@@ -392,6 +392,13 @@ does not name are removed. A file neither seeded nor uploaded fails the whole
 initialization with a `*MissingContentError` naming its paths, and changes
 nothing.
 
+The isolated host bounds concurrent seed staging with
+`seed_staging_bytes` (default 4 GiB) and `seed_staging_entries` (default
+100,000) in Host configuration. Preparation of a workspace disk counts
+against the byte budget along with the expanded file data. When concurrent
+uploads exhaust the budget, another upload can return `ErrQuota` and can
+be retried after staging space is released.
+
 ### Files
 
 Callers that keep no durable copy of their own can work on the workspace
@@ -1237,8 +1244,9 @@ What bootstrap does, in order:
 3. Creates the bin, state, and config directories.
 4. Installs the `execenv` daemon binary (from this tag, or `--execenv`
    for an air-gapped file).
-5. Installs the runtime and supervisor pair, fetching them if they are
-   not already on `PATH` (unless `--no-fetch`).
+5. Verifies an existing runtime and supervisor pair or downloads the pinned
+   Firecracker and jailer. A managed pair is staged together and verified
+   against the upstream release digest before the configuration selects it.
 6. Writes Host configuration and TLS files (see below).
 7. Writes `execenv.service` and enables it (unless `--no-start`).
 
@@ -1261,14 +1269,16 @@ daemon does not answer on its operator socket; `grants` is how many grants
 it holds.
 
 The capacity flags override what bootstrap measures; a re-run without them
-keeps the capacity already written. Useful flags: `--listen`,
-`--execenv ./execenv`, `--no-start`,
-`--no-fetch`. `--insecure` writes cleartext for loopback labs only; do
-not use it in production.
+keeps the capacity already written. Useful flags include `--listen` and `--no-start`. When the daemon is
+missing, bootstrap downloads it from the manager's tag. For offline
+installation, pass `--no-fetch --execenv ./execenv` and provide an installed,
+matching runtime and supervisor pair. For a release mirror, pass
+`--release-url` or set `EXECENV_RELEASE_URL`. Reserve `--insecure` for
+loopback labs.
 
-Re-running bootstrap is idempotent. It does not rotate the token. It
-does not drop TLS files even if you pass `--insecure` the second time.
-It does not fetch catalog disks.
+Re-running bootstrap preserves the existing token, client CA and TLS files.
+A host configured to require client certificates keeps that mode.
+Install catalog disks with `execenvctl install`.
 
 ### Certificates and the token
 
@@ -1308,8 +1318,9 @@ the same state directory. `work_dir` must be on a filesystem that allows
 device nodes (not one mounted `nodev`, as a tmpfs `/tmp` often is): each
 jail holds its own isolation device, and the daemon refuses grants
 otherwise. Grants' machines outlive the daemon (see [Control](#control)), so
-startup adopts machines with confirmed, compatible state and stops the
-others. A live allowlist grant whose saved policy differs from host
+startup inventories the grant records before reconciling machines. If a
+record cannot be read or validated, startup stops before cleanup. Restore
+or repair the record before restarting. A live allowlist grant whose saved policy differs from host
 configuration is reported lost. Revoke removes the grant directory.
 
 ### Install catalog images
@@ -1332,7 +1343,13 @@ those grants first.
 Ids you can install when the release includes them: `python`, `node`,
 `go`, `java`. `default` is a large universal-class disk, often published
 onto the same tag later. `fixture` is a tiny disk for live isolation
-tests.
+tests. Large disks may be published as ordered parts. The manager checks
+the size and checksum of each part and then verifies the canonical
+kernel-and-root-filesystem digest before installing the image. Older
+managers can still install single-asset entries on a mixed catalog. For a
+multipart image attached to an older tag, use a newer manager and pass
+`--release-url` for that tag. Use an image with the guest protocol that
+matches the running daemon.
 
 Prefer the slim per-language ids for high-concurrency use.
 Every grant reads its image from the host page cache, and a slim image
@@ -1415,6 +1432,25 @@ retry the restart.
 Token, TLS files, listen address, capacity, and allowlist stay.
 If an installed id is missing from the new index, upgrade fails before
 binaries move. When everything already matches: `upgraded=already current`.
+
+Managed installations use Firecracker and jailer 1.17.0. Before changing
+the pair, let running grants finish and thaw any grants suspended with
+the old runtime while it can still load their saved state. Revoke each
+grant after you have recovered any needed output or workspace changes.
+Then run `execenvctl drain` followed by `execenvctl upgrade`. The old
+runtime continues to run any monitors it already started. Restart the
+drained daemon to activate the selected pair. Reusable templates are
+rebuilt for the new runtime.
+
+For an externally managed pair, run `firecracker --version` and
+`jailer --version` using the executable paths in Host configuration.
+Both must report the same stable version, at least 1.16.2. Drain the
+host before replacing the pair through your package manager and restarting
+the daemon. See the [Firecracker advisory](https://github.com/firecracker-microvm/firecracker/security/advisories/GHSA-48ww-rqpp-2mgm).
+
+The updated daemon requires guest protocol 6. Upgrade installed images
+from the same release as the daemon, or rebuild locally managed images
+with its guest helper. Remote protocol 4 remains supported.
 
 ---
 

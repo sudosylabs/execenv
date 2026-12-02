@@ -8,6 +8,6 @@ func setupAllowlist(execenv.ID, []string) (*netAttach, error) {
 	return nil, execenv.ErrUnavailable
 }
 
-func cleanStaleLinks([]*netAttach) {}
+func cleanStaleLinks([]*netAttach) error { return nil }
 
-func releaseAttach(*netAttach) {}
+func releaseAttach(*netAttach) error { return nil }

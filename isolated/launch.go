@@ -71,7 +71,7 @@ type launcher interface {
 // seedPreparer turns a freshly unpacked seed into what the launcher clones
 // for each grant. A launcher without one starts grants from the seed's tree.
 type seedPreparer interface {
-	prepareSeed(stage string) error
+	prepareSeed(context.Context, string, func(int64) error) error
 }
 
 // saver is an instance that can save its running machine to disk.
@@ -81,7 +81,7 @@ type saver interface {
 
 // templateBuilder is a launcher that can build templates.
 type templateBuilder interface {
-	buildTemplate(ctx context.Context, image Image, shape Shape, att *netAttach, dir string) error
+	buildTemplate(ctx context.Context, image Image, shape Shape, att *netAttach, dir string) (func(context.Context) error, error)
 }
 
 // staleCleaner releases host resources a crashed daemon left behind. It

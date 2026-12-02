@@ -1,0 +1,21 @@
+#!/bin/sh
+# Resume an upload only if the existing asset has precisely the same bytes.
+set -eu
+tag=$1
+shift
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+for asset do
+	name=$(basename "$asset")
+	found=$(gh release view "$tag" --json assets | jq -r --arg name "$name" '.assets[] | select(.name == $name) | .name')
+	if [ -n "$found" ]; then
+		gh release download "$tag" --pattern "$name" --dir "$stage"
+		cmp -- "$asset" "$stage/$name" || {
+			printf '%s\n' "release asset $name differs; refusing overwrite" >&2
+			exit 1
+		}
+		rm -- "$stage/$name"
+	else
+		gh release upload "$tag" "$asset"
+	fi
+done

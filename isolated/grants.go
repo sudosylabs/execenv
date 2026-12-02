@@ -13,10 +13,10 @@ func (h *Host) grantSnapshot() ([]execenv.GrantInfo, execenv.HostCapacity) {
 	h.pool.Fill(&r)
 	capacity := execenv.HostCapacity{CPUMillis: r.CPUMillis, MemoryBytes: r.MemoryBytes, DiskBytes: r.DiskBytes}
 	h.mu.Lock()
-	creating := make([]execenv.Spec, 0, len(h.pending))
+	creating := make([]*ensureCall, 0, len(h.pending))
 	for id, call := range h.pending {
 		if h.grants[id] == nil {
-			creating = append(creating, call.spec)
+			creating = append(creating, call)
 		}
 	}
 	held := make([]*environment, 0, len(h.grants)+len(h.lost))
@@ -30,8 +30,9 @@ func (h *Host) grantSnapshot() ([]execenv.GrantInfo, execenv.HostCapacity) {
 	}
 	h.mu.Unlock()
 	out := make([]execenv.GrantInfo, 0, len(creating)+len(held))
-	for _, spec := range creating {
-		out = append(out, execenv.GrantInfo{ID: spec.ID, Image: spec.Image, Network: spec.Network, Resources: spec.Resources, Labels: spec.Labels, State: execenv.GrantCreating})
+	for _, call := range creating {
+		spec := call.spec
+		out = append(out, execenv.GrantInfo{ID: spec.ID, Epoch: call.epoch, Image: spec.Image, Network: spec.Network, Resources: spec.Resources, Labels: spec.Labels, State: execenv.GrantCreating})
 	}
 	for _, env := range held {
 		if info, ok := env.info(); ok {

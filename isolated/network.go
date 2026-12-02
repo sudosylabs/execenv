@@ -86,14 +86,18 @@ type netAttach struct {
 	HostIP  string
 	Prefix  int
 	Allow   []net.IPNet
-	cleanup func()
+	cleanup func() error
 }
 
-func (a *netAttach) close() {
-	if a != nil && a.cleanup != nil {
-		a.cleanup()
-		a.cleanup = nil
+func (a *netAttach) close() error {
+	if a == nil || a.cleanup == nil {
+		return nil
 	}
+	if err := a.cleanup(); err != nil {
+		return err
+	}
+	a.cleanup = nil
+	return nil
 }
 
 func planAttach(id execenv.ID, allow []net.IPNet) netAttach {

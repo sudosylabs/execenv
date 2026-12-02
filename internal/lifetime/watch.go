@@ -2,6 +2,7 @@ package lifetime
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
 
@@ -103,7 +104,7 @@ type heldAttachment struct {
 
 func (h *heldAttachment) Next(ctx context.Context) (execenv.Output, error) {
 	out, err := h.Attachment.Next(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		h.once.Do(h.release)
 	}
 	return out, err

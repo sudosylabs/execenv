@@ -112,14 +112,18 @@ func (d *drain) do(ctx context.Context, op OperatorOp) (OperatorReply, error) {
 	if err != nil {
 		return OperatorReply{}, err
 	}
+	held := report.Grants
+	if occupancies, ok := d.adapter.(interface{ OccupiedGrants() int }); ok {
+		held = occupancies.OccupiedGrants()
+	}
 	state := DrainServing
 	switch {
-	case draining && report.Grants == 0:
+	case draining && held == 0:
 		state = DrainDrained
 	case draining:
 		state = DrainDraining
 	}
-	reply := OperatorReply{State: state, Grants: report.Grants, Durable: d.adapter.DurableGrants()}
+	reply := OperatorReply{State: state, Grants: held, Durable: d.adapter.DurableGrants()}
 	for _, image := range d.adapter.ImagesInUse() {
 		reply.Images = append(reply.Images, string(image))
 	}

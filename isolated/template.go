@@ -50,8 +50,8 @@ func (k templateKey) identity() execenv.ID {
 	return execenv.ID("\x00template:" + string(k.image) + "\x00" + k.shape + "\x00" + strconv.FormatBool(k.net))
 }
 
-func (k templateKey) directory(workDir string) string {
-	return filepath.Join(workDir, "templates", fmt.Sprintf("v2-%x", sha256.Sum256([]byte(k.identity()))))
+func (k templateKey) directory(workDir, runtimeDigest string) string {
+	return filepath.Join(workDir, "templates", fmt.Sprintf("v3-%x", sha256.Sum256([]byte(string(k.identity())+"\x00"+runtimeDigest))))
 }
 
 type templateRecord struct {
@@ -72,13 +72,27 @@ type templates struct {
 	records map[templateKey]*templateRecord
 	wake    chan struct{}
 	cancel  context.CancelFunc
+	// Only the builder goroutine owns unfinished builds.
+	cleanup map[templateKey]func(context.Context) error
 }
 
 func (h *Host) startTemplates() {
-	h.templates = &templates{records: map[templateKey]*templateRecord{}, wake: make(chan struct{}, 1)}
+	h.templates = &templates{records: map[templateKey]*templateRecord{}, wake: make(chan struct{}, 1), cleanup: make(map[templateKey]func(context.Context) error)}
 	builder, ok := h.launch.(templateBuilder)
 	if !ok || len(h.cfg.Shapes) == 0 {
 		return
+	}
+	var runtimeDigest string
+	if l, ok := builder.(*processLauncher); ok {
+		bin, err := lookBinary(l.cfg.Runtime, defaultRuntime)
+		if err != nil {
+			return
+		}
+		// A replacement runtime may use a different snapshot format.
+		runtimeDigest, err = Digest(bin, bin)
+		if err != nil {
+			return
+		}
 	}
 	// A host that offers network access saves each template a second
 	// time with a network device, for the grants that ask for it.
@@ -90,7 +104,7 @@ func (h *Host) startTemplates() {
 		for _, shape := range h.cfg.Shapes {
 			for _, net := range nets {
 				rec := &templateRecord{image: id, shape: shape, net: net, reason: "building"}
-				rec.dir = rec.key().directory(h.cfg.WorkDir)
+				rec.dir = rec.key().directory(h.cfg.WorkDir, runtimeDigest)
 				h.templates.records[rec.key()] = rec
 			}
 		}
@@ -130,6 +144,17 @@ func (h *Host) buildTemplates(ctx context.Context, builder templateBuilder) {
 }
 
 func (h *Host) buildOne(ctx context.Context, builder templateBuilder, rec templateRecord) {
+	key := rec.key()
+	if cleanup := h.templates.cleanup[key]; cleanup != nil {
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := cleanup(cctx)
+		cancel()
+		if err != nil {
+			return
+		}
+		delete(h.templates.cleanup, key)
+		h.pool.Release(key.identity())
+	}
 	record, ok := h.images[rec.image]
 	if !ok {
 		return
@@ -149,26 +174,42 @@ func (h *Host) buildOne(ctx context.Context, builder templateBuilder, rec templa
 		h.templates.set(rec.key(), false, "waiting for room to build")
 		return
 	}
-	defer h.pool.Release(hold)
 	var att *netAttach
+	var retry func(context.Context) error
+	var err error
 	if rec.net {
-		// A device for the build alone, filtered as a grant's is. The guest
-		// has no address on it, so it sends nothing through it.
-		var err error
 		att, err = h.attach.Setup(hold, append([]string(nil), h.cfg.Allow...))
-		if err != nil {
-			h.templates.set(rec.key(), false, "build failed; retrying")
-			return
-		}
-		defer att.close()
 	}
-	bctx, cancel := context.WithTimeout(ctx, templateBuildTimeout)
-	defer cancel()
-	if err := builder.buildTemplate(bctx, image, rec.shape, att, rec.dir); err != nil {
-		h.templates.set(rec.key(), false, "build failed; retrying")
+	if err == nil {
+		bctx, cancel := context.WithTimeout(ctx, templateBuildTimeout)
+		retry, err = builder.buildTemplate(bctx, image, rec.shape, att, rec.dir)
+		cancel()
+	}
+	cleanup := func(ctx context.Context) error {
+		if retry != nil {
+			if err := retry(ctx); err != nil {
+				return err
+			}
+			retry = nil
+		}
+		return att.close()
+	}
+	if retry != nil {
+		h.templates.cleanup[key] = cleanup
+		h.templates.set(key, false, "waiting for build cleanup")
 		return
 	}
-	h.templates.set(rec.key(), true, "")
+	if closeErr := cleanup(ctx); closeErr != nil {
+		h.templates.cleanup[key] = cleanup
+		h.templates.set(key, false, "waiting for build cleanup")
+		return
+	}
+	h.pool.Release(hold)
+	if err != nil {
+		h.templates.set(key, false, "build failed; retrying")
+		return
+	}
+	h.templates.set(key, true, "")
 }
 
 func (t *templates) list() []templateRecord {

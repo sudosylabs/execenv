@@ -21,17 +21,19 @@ type environment struct {
 	control *control.State
 	// procs keeps the grant's processes: their history and input on the
 	// host, the processes themselves in the guest.
-	procs *procs.Manager
-	mu    sync.Mutex
-	id    execenv.ID
-	spec  execenv.Spec
-	image Image
-	host  *Host
-	timer *lifetime.Timer
+	procs   *procs.Manager
+	mu      sync.Mutex
+	cleanup sync.Mutex // serializes host retirement of this occupancy
+	id      execenv.ID
+	spec    execenv.Spec
+	image   Image
+	host    *Host
+	timer   *lifetime.Timer
 	// public is what callers hold: the environment, watched for activity
 	// when the grant has a timeout.
 	public  execenv.Env
 	inst    instance
+	attach  *netAttach
 	client  *agent.Client
 	treeDir string
 	frozen  bool
@@ -54,7 +56,8 @@ type environment struct {
 	adoptPending bool
 	// suspended says the grant's machine is saved to disk and stopped; a
 	// thaw restores it.
-	suspended bool
+	suspended       bool
+	discardSnapshot bool
 	// limitsDirty forces reconciliation after a monitor may have applied a
 	// subset of an update or lost its response.
 	limitsDirty bool
@@ -65,12 +68,6 @@ type environment struct {
 func (e *environment) ID() execenv.ID { return e.id }
 
 func (e *environment) Retired() <-chan struct{} { return e.retired }
-
-func (e *environment) isLost() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.lost
-}
 
 func (e *environment) dial(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
@@ -305,13 +302,13 @@ func (e *environment) stop(cause error) error {
 	e.frozen = false
 	client := e.client
 	e.client = nil
-	inst := e.inst
+	inst, att := e.inst, e.attach
 	e.mu.Unlock()
 	// Record the port cause before process teardown can cancel more
 	// traffic on the shared guest link.
 	e.ports.End(cause)
 	// Process readers also see the grant's verdict.
-	e.manager().End(cause)
+	e.manager().Disconnect(cause)
 	e.goneOnce.Do(func() { close(e.gone) })
 	if client != nil {
 		client.Hangup(cause)
@@ -329,6 +326,12 @@ func (e *environment) stop(cause error) error {
 		e.inst = nil
 		e.mu.Unlock()
 	}
+	if err := att.close(); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.attach = nil
+	e.mu.Unlock()
 	return nil
 }
 

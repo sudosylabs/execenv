@@ -63,7 +63,9 @@ type Config struct {
 	// Shapes are the machine sizes the isolated adapter saves templates
 	// in, for every image: a grant of exactly a shape's memory starts
 	// from its template instead of booting. Empty builds none.
-	Shapes []isolated.Shape `json:"shapes,omitempty"`
+	Shapes             []isolated.Shape `json:"shapes,omitempty"`
+	SeedStagingBytes   int64            `json:"seed_staging_bytes,omitempty"`
+	SeedStagingEntries int64            `json:"seed_staging_entries,omitempty"`
 	// Capacity is what the host gives its grants in all. Every grant
 	// reserves its whole size from it. CPUOvercommit multiplies the CPU
 	// total (1 when unset); memory and disk are never overcommitted.
@@ -251,6 +253,9 @@ func (cfg *Config) validate() error {
 				return execenv.Error("config", execenv.ErrInvalid)
 			}
 		}
+	}
+	if cfg.SeedStagingBytes < 0 || cfg.SeedStagingEntries < 0 {
+		return execenv.Error("config", execenv.ErrInvalid)
 	}
 	if cfg.CPUOvercommit < 0 {
 		return execenv.Error("config", execenv.ErrInvalid)
