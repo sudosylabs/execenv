@@ -94,3 +94,11 @@ func TestRegisteredPortListenerTag(t *testing.T) {
 		t.Fatalf("registered ports = %v, %v", ports, err)
 	}
 }
+
+func TestTimedOutProcessReadKeepsGrantActive(t *testing.T) {
+	host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execenvtest.CheckAttachmentIdleHold(t, host)
+}

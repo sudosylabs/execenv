@@ -62,13 +62,24 @@ func bucket(b execenv.TokenBucket) map[string]any {
 	return out
 }
 
+// PATCH treats omitted buckets as unchanged. A zero sized bucket disables it.
+func replaceRateLimiter(bytesPerSecond, opsPerSecond execenv.TokenBucket) map[string]any {
+	limiter := rateLimiter(bytesPerSecond, opsPerSecond)
+	for _, name := range []string{"bandwidth", "ops"} {
+		if _, ok := limiter[name]; !ok {
+			limiter[name] = map[string]int{"size": 0, "refill_time": 1000}
+		}
+	}
+	return limiter
+}
+
 // UpdateLimits patches the running machine's devices through its API socket.
 func (p *processInstance) UpdateLimits(ctx context.Context, limits execenv.Limits, network bool) error {
 	m := newMonitor(p.api)
 	defer m.close()
 	if err := m.patch(ctx, "/drives/workspace", map[string]any{
 		"drive_id":     "workspace",
-		"rate_limiter": rateLimiter(limits.DiskBytes, limits.DiskOps),
+		"rate_limiter": replaceRateLimiter(limits.DiskBytes, limits.DiskOps),
 	}); err != nil {
 		return err
 	}
@@ -77,7 +88,7 @@ func (p *processInstance) UpdateLimits(ctx context.Context, limits execenv.Limit
 	}
 	return m.patch(ctx, "/network-interfaces/eth0", map[string]any{
 		"iface_id":        "eth0",
-		"rx_rate_limiter": rateLimiter(limits.NetworkBytes, execenv.TokenBucket{}),
-		"tx_rate_limiter": rateLimiter(limits.NetworkBytes, execenv.TokenBucket{}),
+		"rx_rate_limiter": replaceRateLimiter(limits.NetworkBytes, execenv.TokenBucket{}),
+		"tx_rate_limiter": replaceRateLimiter(limits.NetworkBytes, execenv.TokenBucket{}),
 	})
 }

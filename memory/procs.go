@@ -78,15 +78,15 @@ func (p *shellProc) Streams() map[execenv.Stream]io.Reader {
 	return map[execenv.Stream]io.Reader{execenv.StreamStdout: p.sh, execenv.StreamStderr: p.stderr}
 }
 
-func (p *shellProc) WriteInput(ctx context.Context, offset uint64, data []byte) (uint64, error) {
+func (p *shellProc) WriteInput(ctx context.Context, offset uint64, data []byte) (execenv.InputWrite, error) {
 	if err := ctx.Err(); err != nil {
-		return offset, err
+		return execenv.InputWrite{From: offset, To: offset}, err
 	}
 	n, err := p.sh.Write(data)
 	if err != nil {
 		err = execenv.ErrClosed
 	}
-	return offset + uint64(n), err
+	return execenv.InputWrite{From: offset, To: offset + uint64(n)}, err
 }
 
 func (p *shellProc) CloseInput() error {

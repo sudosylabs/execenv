@@ -20,6 +20,7 @@ type stubInstance struct {
 	pauseErr  error
 	resumeErr error
 	stopErr   error
+	stopGate  func() error
 	stopped   bool
 	sock      string
 	net       *netRecord
@@ -35,6 +36,7 @@ type stubInstance struct {
 	exitOnce sync.Once
 	// limits is what UpdateLimits last applied.
 	limits      execenv.Limits
+	patchLimits func(context.Context, execenv.Limits, bool) error
 	limitErrors []error
 	// saved is where Save put the machine; its helper keeps running, as the
 	// saved memory would hold it, until a Start restores it.
@@ -72,7 +74,10 @@ func (s *stubInstance) Machine() machine {
 	return machine{Sock: s.sock, Net: s.net}
 }
 
-func (s *stubInstance) UpdateLimits(_ context.Context, limits execenv.Limits, _ bool) error {
+func (s *stubInstance) UpdateLimits(ctx context.Context, limits execenv.Limits, network bool) error {
+	if patch := s.patchLimits; patch != nil {
+		return patch(ctx, limits, network)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
@@ -158,6 +163,11 @@ func (s *stubInstance) Resume(context.Context) error {
 }
 
 func (s *stubInstance) Stop(ctx context.Context) error {
+	if gate := s.stopGate; gate != nil {
+		if err := gate(); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopErr != nil {

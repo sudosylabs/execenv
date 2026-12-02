@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   agent:
@@ -55,10 +55,10 @@ jobs:
   pin:
     needs: bake
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.release_tag }}
       - uses: actions/download-artifact@v4
         with:
           name: disk-default
@@ -70,7 +70,13 @@ jobs:
         run: |
           chmod +x scripts/pin-image
           mkdir -p pin
-          gh release download "$TAG" --pattern index.json --pattern SHA256SUMS --pattern vmlinux --dir pin
+          gh release download "$TAG" --pattern vmlinux --dir pin
+          for name in index.json SHA256SUMS; do
+            if ! gh release download "$TAG" --pattern "$name" --dir pin; then
+              gh release download "$TAG" --pattern "$name.before-default" --dir pin
+              cp "pin/$name.before-default" "pin/$name"
+            fi
+          done
           bake_k=disk/vmlinux-default
           tag_k=pin/vmlinux
           test -f "$bake_k" && test -f "$tag_k"
@@ -81,14 +87,31 @@ jobs:
             test "$(shasum -a 256 "$bake_k" | awk '{print $1}')" = "$(shasum -a 256 "$tag_k" | awk '{print $1}')" \
               || { echo "bake kernel does not match the tagged kernel" >&2; exit 1; }
           fi
+          if jq -e '.images[] | select(.id == "default")' pin/index.json >/dev/null; then
+            # The index is published last, after all of its assets.
+            echo "default already published"
+            exit 0
+          fi
+          # GitHub replaces an asset by deleting it first. Keep immutable
+          # originals available if publication is interrupted mid-replace.
+          names=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          for name in index.json SHA256SUMS; do
+            if ! printf '%s\n' "$names" | grep -Fxq "$name.before-default"; then
+              cp "pin/$name" "pin/$name.before-default"
+              sh scripts/upload-release-assets "$TAG" "pin/$name.before-default"
+            fi
+          done
           published=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.name == "rootfs-default.ext4") | .name')
           rootfs=disk/rootfs-default.ext4
           if [ -n "$published" ]; then
-            gh release download "$TAG" --pattern rootfs-default.ext4 --dir pin
-            rootfs=pin/rootfs-default.ext4
+            mkdir -p published
+            gh release download "$TAG" --pattern rootfs-default.ext4 --dir published
+            rootfs=published/rootfs-default.ext4
           fi
           scripts/pin-image --dir pin --id default --rootfs "$rootfs" --kernel pin/vmlinux
-          if [ -z "$published" ]; then
-            gh release upload "$TAG" "$rootfs"
-          fi
-          gh release upload "$TAG" pin/index.json pin/SHA256SUMS --clobber
+          jq -r '.images[] | select(.id == "default") | .rootfs // .rootfs_parts[].name' pin/index.json > pin/assets
+          while IFS= read -r name; do
+            sh scripts/upload-release-assets "$TAG" "pin/$name"
+          done < pin/assets
+          gh release upload "$TAG" pin/SHA256SUMS --clobber
+          gh release upload "$TAG" pin/index.json --clobber

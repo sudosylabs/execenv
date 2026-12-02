@@ -138,18 +138,20 @@ func newAdapter(cfg Config) (execenv.Host, error) {
 			})
 		}
 		return isolated.New(isolated.Config{
-			Images:      images,
-			Capacity:    cfg.totals(),
-			Defaults:    cfg.GrantDefaults.contract(),
-			GrantMax:    cfg.GrantMax.contract(),
-			WorkDir:     cfg.WorkDir,
-			Device:      cfg.Device,
-			Runtime:     cfg.Runtime,
-			Supervisor:  cfg.Supervisor,
-			Mkfs:        cfg.Mkfs,
-			JailUIDBase: cfg.JailUIDBase,
-			Shapes:      append([]isolated.Shape(nil), cfg.Shapes...),
-			Allow:       append([]string(nil), cfg.Allow...),
+			SeedStagingBytes:   cfg.SeedStagingBytes,
+			SeedStagingEntries: cfg.SeedStagingEntries,
+			Images:             images,
+			Capacity:           cfg.totals(),
+			Defaults:           cfg.GrantDefaults.contract(),
+			GrantMax:           cfg.GrantMax.contract(),
+			WorkDir:            cfg.WorkDir,
+			Device:             cfg.Device,
+			Runtime:            cfg.Runtime,
+			Supervisor:         cfg.Supervisor,
+			Mkfs:               cfg.Mkfs,
+			JailUIDBase:        cfg.JailUIDBase,
+			Shapes:             append([]isolated.Shape(nil), cfg.Shapes...),
+			Allow:              append([]string(nil), cfg.Allow...),
 		})
 	default:
 		return nil, execenv.Error("adapter", execenv.ErrInvalid)

@@ -4,11 +4,12 @@ package isolated
 
 import (
 	"bufio"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -56,34 +57,62 @@ func setTapOwner(dev string, uid int) error {
 //
 // It waits (bounded) for them to exit so their taps and jail files are no
 // longer held open when cleanup continues.
-func killJailed(pool *jailUIDs, keep map[int]bool) {
+func killJailed(pool *jailUIDs, keep map[int]bool) error {
 	deadline := time.Now().Add(3 * time.Second)
-	for signalJailed(pool, keep) > 0 && time.Now().Before(deadline) {
+	for {
+		count, err := signalJailed(pool, keep)
+		if err != nil || count == 0 {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("waiting for %d stale jail monitors to exit", count)
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-// signalJailed SIGKILLs every live process in the jail range, except under
-// the identities in keep, and returns how many it found. Zombies are
-// skipped: they hold no resources and are reaped by their parent.
-func signalJailed(pool *jailUIDs, keep map[int]bool) int {
+// signalJailed pins and rechecks the UID of each stale monitor before signaling.
+func signalJailed(pool *jailUIDs, keep map[int]bool) (int, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	found := 0
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
+		if err != nil || pid <= 0 {
 			continue
 		}
-		uid, ok := procUID(filepath.Join("/proc", entry.Name(), "status"))
-		if ok && pool.contains(uid) && !keep[uid] {
-			found++
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		file := filepath.Join("/proc", entry.Name(), "status")
+		uid, ok := procUID(file)
+		if !ok || !pool.contains(uid) || keep[uid] {
+			continue
+		}
+		start, ok := procStart(pid)
+		if !ok {
+			continue
+		}
+		fd, err := openVerifiedPID(pid, start, func(pid int) (uint64, bool) {
+			currentUID, ok := procUID(file)
+			if !ok || currentUID != uid {
+				return 0, false
+			}
+			return procStart(pid)
+		})
+		if errors.Is(err, os.ErrProcessDone) || errors.Is(err, unix.ESRCH) {
+			continue
+		}
+		if err != nil {
+			return found, err
+		}
+		found++
+		err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+		_ = unix.Close(fd)
+		if err != nil && !errors.Is(err, unix.ESRCH) {
+			return found, err
 		}
 	}
-	return found
+	return found, nil
 }
 
 func procUID(status string) (int, bool) {

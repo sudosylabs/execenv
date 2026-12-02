@@ -95,7 +95,7 @@ func (l *processLauncher) bring(ctx context.Context, req startRequest, p *proces
 			return err
 		}
 		defer conn.Close()
-		return start.Send(conn, msg)
+		return guestHandshake(ctx, conn, func() error { return start.Send(conn, msg) })
 	})
 }
 
@@ -127,44 +127,66 @@ func untilDone(ctx context.Context, fn func() error) error {
 // leaving the machine paused. The grant's agent link breaks with it.
 func (p *processInstance) Save(ctx context.Context, dir string) error {
 	// A signal-stopped monitor cannot answer its API.
-	_ = signalProcess(ctx, p.pid, false)
 	m := newMonitor(p.api)
 	defer m.close()
+	recontain := func(cause error) error {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		// If PAUSE was accepted before an interrupted response, restore the
+		// API's running state before reapplying the original signal pause.
+		resumeErr := m.resumeMachine(cleanup)
+		return errors.Join(cause, resumeErr, p.Pause(cleanup))
+	}
+	if err := p.Resume(ctx); err != nil {
+		return errors.Join(err, p.Pause(context.WithoutCancel(ctx)))
+	}
 	if err := m.pauseMachine(ctx); err != nil {
-		_ = signalProcess(ctx, p.pid, true)
-		return err
+		return recontain(err)
 	}
-	err := m.save(ctx)
-	if err == nil {
-		err = takeSaved(filepath.Join(p.rec.Jail, "root"), dir, 0o600)
-	}
-	if err != nil {
-		// Not saved: the machine stays as it was, frozen.
-		_ = m.resumeMachine(ctx)
-		_ = signalProcess(ctx, p.pid, true)
-		return err
+	if err := p.savePair(ctx, m, dir, 0o600); err != nil {
+		return recontain(err)
 	}
 	return nil
 }
 
-// takeSaved moves a saved machine's files out of a jail root.
-func takeSaved(root, dir string, mode os.FileMode) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+// savePair publishes both files with one rename. The input pair may still
+// back a private memory map and must never be opened for writes.
+func (p *processInstance) savePair(ctx context.Context, m *monitor, dir string, mode os.FileMode) error {
+	root := filepath.Join(p.rec.Jail, "root")
+	stage, err := os.MkdirTemp(root, ".snapshot-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	if err := os.Chown(stage, p.rec.UID, -1); err != nil {
+		return err
+	}
+	name := filepath.Base(stage)
+	if err := m.save(ctx, filepath.Join(name, jailState), filepath.Join(name, jailMemory)); err != nil {
 		return err
 	}
 	for _, name := range []string{jailState, jailMemory} {
-		dst := filepath.Join(dir, name)
-		if err := os.Rename(filepath.Join(root, name), dst); err != nil {
-			return err
-		}
+		dst := filepath.Join(stage, name)
 		if err := os.Chown(dst, 0, 0); err != nil {
 			return err
 		}
 		if err := os.Chmod(dst, mode); err != nil {
 			return err
 		}
+		if err := syncPath(dst); err != nil {
+			return err
+		}
 	}
-	return nil
+	if err := os.Chown(stage, 0, 0); err != nil {
+		return err
+	}
+	if err := syncPath(stage); err != nil {
+		return err
+	}
+	if err := replaceSnapshot(stage, dir); err != nil {
+		return err
+	}
+	return syncPath(filepath.Dir(dir))
 }
 
 // templateMeta names what a template was built from. A template whose
@@ -185,15 +207,14 @@ const templateMetaName = "template.json"
 // yet: each grant's start gives it its own, and its restore its own
 // device. Files are shared by every grant restored from it, so they are
 // root's and read only.
-func (l *processLauncher) buildTemplate(ctx context.Context, image Image, shape Shape, att *netAttach, dir string) error {
+func (l *processLauncher) buildTemplate(ctx context.Context, image Image, shape Shape, att *netAttach, dir string) (retry func(context.Context) error, result error) {
 	work := dir + ".build"
 	if err := os.RemoveAll(work); err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(work, 0o700); err != nil {
-		return err
+		return nil, err
 	}
-	defer os.RemoveAll(work)
 	req := startRequest{
 		ID:        (templateKey{image.ID, shape.Name, att != nil}).identity(),
 		Kernel:    image.Kernel,
@@ -204,20 +225,26 @@ func (l *processLauncher) buildTemplate(ctx context.Context, image Image, shape 
 		Attach:    att,
 	}
 	inst, err := l.Start(ctx, req)
-	if err != nil {
+	cleanup := func(stopCtx context.Context) error {
 		if inst != nil {
-			stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			return errors.Join(err, inst.Stop(stopCtx))
+			if err := inst.Stop(stopCtx); err != nil {
+				return err
+			}
+			inst = nil
 		}
-		return err
+		return os.RemoveAll(work)
 	}
-	p := inst.(*processInstance)
 	defer func() {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = p.Stop(stopCtx)
-		cancel()
+		defer cancel()
+		if err := cleanup(stopCtx); err != nil {
+			retry, result = cleanup, errors.Join(result, err)
+		}
 	}()
+	if err != nil {
+		return nil, err
+	}
+	p := inst.(*processInstance)
 	wait, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
 	if err := untilDone(wait, func() error {
@@ -226,33 +253,40 @@ func (l *processLauncher) buildTemplate(ctx context.Context, image Image, shape 
 			return err
 		}
 		defer conn.Close()
-		return start.Probe(conn)
+		return guestHandshake(wait, conn, func() error { return start.Probe(conn) })
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	m := newMonitor(p.api)
 	defer m.close()
 	if err := m.pauseMachine(ctx); err != nil {
-		return err
-	}
-	if err := m.save(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	saved := filepath.Join(work, "saved")
-	if err := takeSaved(filepath.Join(p.rec.Jail, "root"), saved, 0o644); err != nil {
-		return err
+	if err := p.savePair(ctx, m, saved, 0o644); err != nil {
+		return nil, err
 	}
 	meta, err := json.Marshal(templateMeta{Image: string(image.ID), Hash: image.Hash, Shape: shape, Net: att != nil})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.WriteFile(filepath.Join(saved, templateMetaName), meta, 0o644); err != nil {
-		return err
+		return nil, err
 	}
+	stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	err = inst.Stop(stopCtx)
+	stop()
+	if err != nil {
+		// Transfer the entire unfinished cleanup to the template owner.
+		cleanupForRetry := cleanup
+		cleanup = func(context.Context) error { return nil }
+		return cleanupForRetry, err
+	}
+	inst = nil
 	if err := os.RemoveAll(dir); err != nil {
-		return err
+		return nil, err
 	}
-	return os.Rename(saved, dir)
+	return nil, os.Rename(saved, dir)
 }
 
 // readTemplate reports whether dir holds a template of image and shape,

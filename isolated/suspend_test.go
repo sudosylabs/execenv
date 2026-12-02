@@ -272,3 +272,8 @@ func TestProcessDeadlinesAcrossIsolatedSuspend(t *testing.T) {
 		t.Fatalf("detach grace elapsed during suspend: %+v, %v", info, err)
 	}
 }
+
+func TestTimedOutProcessReadKeepsGrantActive(t *testing.T) {
+	host := testHost(t, func() error { return nil }, &recordingLauncher{})
+	execenvtest.CheckAttachmentIdleHold(t, host)
+}

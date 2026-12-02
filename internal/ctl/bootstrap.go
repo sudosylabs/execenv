@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -24,7 +23,6 @@ const (
 	defaultDevice   = hostplatform.Device
 	runtimeName     = "firecracker"
 	supervisorName  = "jailer"
-	runtimeVersion  = "v1.16.1"
 	defaultListen   = "0.0.0.0:8443"
 	defaultPrefix   = "/usr/local"
 	defaultSysconf  = "/etc/execenv"
@@ -38,10 +36,6 @@ const (
 	adapterIsolated = "isolated"
 	mkfsName        = "mkfs.ext4"
 )
-
-// runtimeArchiveBase is the operator-time download for missing supervisor
-// binaries. Tests may replace it. Grant time never uses this.
-var runtimeArchiveBase = "https://github.com/firecracker-microvm/firecracker/releases/download"
 
 // Options is a headless bootstrap. Empty path fields use system defaults
 // and typically need root. Prefix is for tests and non-root labs.
@@ -162,27 +156,75 @@ func Bootstrap(opts Options, stdout io.Writer) error {
 	if err := os.MkdirAll(opts.unitDir(), 0o755); err != nil {
 		return wrap("bootstrap", err)
 	}
+	existing, err := loadHost(opts.configPath())
+	first := errors.Is(err, os.ErrNotExist)
+	if err != nil && !first {
+		return err
+	}
+	pair, err := opts.prepareRuntime(existing.Runtime, existing.Supervisor)
+	if err != nil {
+		return err
+	}
+	changed := !first && (existing.Runtime != pair.runtime || existing.Supervisor != pair.supervisor)
+	active := false
+	if changed {
+		active, err = opts.runtimeActivation()
+		if err != nil {
+			return err
+		}
+	}
+	if active && opts.NoStart {
+		return fmt.Errorf("runtime replacement requires restarting the drained daemon; omit --no-start")
+	}
+	if changed {
+		safe := opts
+		safe.Force = false
+		drained, err := safe.checkUpgrade(true)
+		if drained {
+			defer func() { _, _ = opts.operate(daemon.OperatorUndrain) }()
+		}
+		if err != nil {
+			return wrap("bootstrap runtime", err)
+		}
+	}
 	if err := installExecenv(opts); err != nil {
 		return err
 	}
-	if err := installSupervisors(opts); err != nil {
+	if err := writeHostConfig(opts, mkfs, pair); err != nil {
 		return err
 	}
-	if err := writeHostConfig(opts, mkfs); err != nil {
+	rollbackActivation := func(err error) error {
+		if changed {
+			return errors.Join(err, daemon.Save(opts.configPath(), existing))
+		}
 		return err
 	}
 	if err := writeUnit(opts); err != nil {
-		return err
+		return rollbackActivation(err)
 	}
 	if err := startUnit(opts); err != nil {
-		return err
+		return rollbackActivation(err)
+	}
+	if active && !opts.NoStart {
+		reload := opts.Reload
+		if reload == nil {
+			reload = restartUnit
+		}
+		if err := reload(); err != nil {
+			// A repeated bootstrap must retry activation after a restart failure.
+			return rollbackActivation(err)
+		}
 	}
 	if stdout != nil {
 		fmt.Fprintln(stdout, "execenv installed")
 		fmt.Fprintf(stdout, "config=%s\n", opts.configPath())
 		fmt.Fprintf(stdout, "image=%s\n", imageSummary(opts))
 		fmt.Fprintln(stdout, "device=ok")
-		fmt.Fprintln(stdout, "token=written to config")
+		if !first && existing.Token == "" {
+			fmt.Fprintln(stdout, "auth=client-certificate")
+		} else {
+			fmt.Fprintln(stdout, "token=written to config")
+		}
 		fmt.Fprintf(stdout, "hash=%s\n", hashSummary(opts))
 		fmt.Fprintln(stdout, "ready=device+runtime+supervisor+mkfs")
 	}
@@ -205,45 +247,44 @@ func findMkfs(opts Options) (string, error) {
 }
 
 func installExecenv(opts Options) error {
-	src := opts.Execenv
-	if src == "" {
-		src = opts.execenvPath()
-	}
-	if _, err := os.Stat(src); err != nil {
-		return fmt.Errorf("need --execenv (linux %s binary)", execenvName)
-	}
-	return installFile(src, opts.execenvPath(), 0o755)
-}
-
-func installSupervisors(opts Options) error {
-	if err := ensureBinary(opts.runtimePath(), runtimeName); err != nil && !opts.NoFetch {
-		if ferr := fetchSupervisors(opts); ferr != nil {
-			return ferr
+	if opts.Execenv != "" {
+		if err := requireLinuxAMD64(opts.Execenv); err != nil {
+			return wrap("bootstrap", err)
 		}
+		return installFile(opts.Execenv, opts.execenvPath(), 0o755)
 	}
-	if err := ensureBinary(opts.supervisorPath(), supervisorName); err != nil && !opts.NoFetch {
-		if ferr := fetchSupervisors(opts); ferr != nil {
-			return ferr
-		}
+	if executable(opts.execenvPath()) {
+		return requireLinuxAMD64(opts.execenvPath())
 	}
-	if err := ensureBinary(opts.runtimePath(), runtimeName); err != nil {
-		return fmt.Errorf("runtime and supervisor binaries are required")
+	if opts.NoFetch {
+		return fmt.Errorf("offline bootstrap needs --execenv with a Linux amd64 daemon")
 	}
-	if err := ensureBinary(opts.supervisorPath(), supervisorName); err != nil {
-		return fmt.Errorf("runtime and supervisor binaries are required")
-	}
-	return nil
-}
-
-func ensureBinary(dest, name string) error {
-	if executable(dest) {
-		return nil
-	}
-	found, err := exec.LookPath(name)
+	base, err := opts.releaseBase()
 	if err != nil {
 		return err
 	}
-	return installFile(found, dest, 0o755)
+	sumsRaw, err := fetchBytes(base + "/" + checksumName)
+	if err != nil {
+		return err
+	}
+	sums, err := parseChecksums(sumsRaw)
+	if err != nil {
+		return err
+	}
+	want, ok := sums[execenvName]
+	if !ok {
+		return fmt.Errorf("%s missing from %s", execenvName, checksumName)
+	}
+	stage, err := os.MkdirTemp(opts.binDir(), ".bootstrap-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	item := stagedFile{name: execenvName, dest: opts.execenvPath(), tmp: filepath.Join(stage, execenvName), want: want}
+	if err := stageReleaseBinary(base, item); err != nil {
+		return err
+	}
+	return os.Rename(item.tmp, item.dest)
 }
 
 func executable(path string) bool {
@@ -254,76 +295,14 @@ func executable(path string) bool {
 	return info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
 }
 
-func fetchSupervisors(opts Options) error {
-	arch, err := releaseArch()
-	if err != nil {
-		return err
-	}
-	url := fmt.Sprintf("%s/%s/firecracker-%s-%s.tgz", runtimeArchiveBase, runtimeVersion, runtimeVersion, arch)
-	tgz := filepath.Join(opts.State, "runtime.tgz")
-	if err := fetchFile(url, tgz); err != nil {
-		return wrap("bootstrap", err)
-	}
-	defer os.Remove(tgz)
-	if err := extractNamed(tgz, opts.State, runtimeName+"-"+runtimeVersion+"-"+arch, opts.runtimePath()); err != nil {
-		return err
-	}
-	if err := extractNamed(tgz, opts.State, supervisorName+"-"+runtimeVersion+"-"+arch, opts.supervisorPath()); err != nil {
-		return err
-	}
-	return nil
-}
-
-func releaseArch() (string, error) {
-	switch runtime.GOARCH {
-	case "amd64":
-		return "x86_64", nil
-	case "arm64":
-		return "aarch64", nil
-	default:
-		return "", fmt.Errorf("unsupported machine %s", runtime.GOARCH)
-	}
-}
-
-func fetchFile(url, dest string) error {
-	cmd := exec.Command("curl", "-fsSL", url, "-o", dest)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("fetch %s: %w", filepath.Base(dest), errTrim(out, err))
-	}
-	return nil
-}
-
-func extractNamed(tgz, dir, name, dest string) error {
-	cmd := exec.Command("tar", "-xzf", tgz, "-C", dir)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("extract runtime archive: %w", errTrim(out, err))
-	}
-	var found string
-	_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil || info.IsDir() {
-			return err
-		}
-		if info.Name() == name {
-			found = path
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	if found == "" {
-		return fmt.Errorf("runtime archive is missing a required binary")
-	}
-	return installFile(found, dest, 0o755)
-}
-
-func writeHostConfig(opts Options, mkfs string) error {
+func writeHostConfig(opts Options, mkfs string, pair runtimePair) error {
 	existing, err := loadHost(opts.configPath())
 	first := errors.Is(err, os.ErrNotExist)
 	if err != nil && !first {
 		return err
 	}
 	token := existing.Token
-	if token == "" {
+	if first {
 		var buf [32]byte
 		if _, err := rand.Read(buf[:]); err != nil {
 			return wrap("bootstrap", err)
@@ -358,8 +337,8 @@ func writeHostConfig(opts Options, mkfs string) error {
 	doc.WorkDir = opts.workDir()
 	doc.Mkfs = mkfs
 	doc.Device = opts.Device
-	doc.Runtime = opts.runtimePath()
-	doc.Supervisor = opts.supervisorPath()
+	doc.Runtime = pair.runtime
+	doc.Supervisor = pair.supervisor
 	doc.Capacity = capacityFor(opts, existing.Capacity)
 	doc.OperatorSocket = opts.operatorSocket()
 	if doc.Adapter == "" {

@@ -13,7 +13,7 @@ func (h *Host) PutSeed(ctx context.Context, digest string, archive io.Reader) (e
 	if err := ctx.Err(); err != nil {
 		return execenv.Seed{}, execenv.Error("put_seed", err)
 	}
-	seed, err := h.seeds.Put(digest, archive)
+	seed, err := h.seeds.Put(ctx, digest, archive)
 	if err != nil {
 		return execenv.Seed{}, execenv.Error("put_seed", err)
 	}

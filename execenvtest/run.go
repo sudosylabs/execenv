@@ -396,3 +396,52 @@ func waitExited(t *testing.T, env execenv.Env, tag string) {
 	}
 	t.Fatalf("%s did not exit", tag)
 }
+
+// CheckAttachmentIdleHold exercises per-read cancellation on a direct adapter.
+func CheckAttachmentIdleHold(t *testing.T, host execenv.Host) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const idle = 250 * time.Millisecond
+	env, err := host.Ensure(ctx, execenv.Spec{
+		ID: "quiet-attachment", Image: "default", IdleTimeout: idle, IdleAction: execenv.IdleFreeze,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Revoke(context.Background())
+	fence := execenv.ProjectionFence{ExecutionGrantID: env.ID(), EnvironmentEpoch: env.Epoch(), FenceRevision: 1}
+	if _, err := env.Control(ctx, execenv.ControlRequest{Fence: fence, State: execenv.ControlRunning}); err != nil {
+		t.Fatal(err)
+	}
+	shell := StartShell(t, env, fence, "quiet-shell")
+	read, stop := context.WithTimeout(ctx, 80*time.Millisecond)
+	defer stop()
+	for {
+		_, err := shell.Attachment().Next(read)
+		if errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(2 * idle)
+	if receipt, err := env.ControlStatus(ctx); err != nil || receipt.State != execenv.ControlRunning {
+		t.Fatalf("grant idled after a read timeout: %+v, %v", receipt, err)
+	}
+	if err := shell.Type("echo still\"\"-attached"); err != nil {
+		t.Fatal(err)
+	}
+	shell.Expect("still-attached")
+	if err := shell.Attachment().Close(); err != nil {
+		t.Fatal(err)
+	}
+	for ctx.Err() == nil {
+		if receipt, err := env.ControlStatus(ctx); err == nil && receipt.State == execenv.ControlFrozen && receipt.Confirmed {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("idle freeze was not eligible after closing the attachment")
+}

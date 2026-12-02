@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Build a release catalog from baked disk images."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+from shutil import copyfile
+import sys
+import tempfile
+
+ASSET_LIMIT = 2 * 1024**3
+CHUNK = 1024**2
+
+
+def digest(*paths):
+    sha = hashlib.sha256()
+    for path in paths:
+        with path.open("rb") as source:
+            for data in iter(lambda: source.read(CHUNK), b""):
+                sha.update(data)
+    return sha.hexdigest()
+
+
+def write_atomic(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        stage = Path(out.name)
+        try:
+            out.write(data)
+            out.close()
+            stage.replace(path)
+        finally:
+            stage.unlink(missing_ok=True)
+
+
+def check_asset(path, limit):
+    if path.stat().st_size >= limit:
+        raise ValueError(f"{path.name} reaches the {limit}-byte asset limit")
+
+
+def image_entry(out, image, kernel, rootfs, limit):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", image):
+        raise ValueError("invalid catalog ID")
+    canonical = digest(kernel, rootfs)
+    entry = {"id": image, "hash": canonical}
+    size = rootfs.stat().st_size
+    print(f"{image}: logical rootfs {size} bytes", file=sys.stderr)
+    if size < limit:
+        asset = out / rootfs.name
+        if asset.resolve() != rootfs.resolve():
+            copyfile(rootfs, asset)
+        if digest(kernel, asset) != canonical:
+            raise ValueError(f"{rootfs.name} changed while assembling")
+        entry["rootfs"] = asset.name
+        return entry, {asset.name: digest(asset)}
+
+    parts = []
+    with rootfs.open("rb") as source:
+        remaining = size
+        while remaining:
+            # Content-address the asset name so an interrupted publication can
+            # resume safely even when another build produces different bytes.
+            count = min(limit - 1, remaining)
+            name = f"rootfs-{image}.{canonical}.part-{len(parts):05d}"
+            path = out / name
+            sha = hashlib.sha256()
+            with path.open("wb") as target:
+                left = count
+                while left:
+                    data = source.read(min(CHUNK, left))
+                    if not data:
+                        raise ValueError(f"{rootfs.name} changed while assembling")
+                    sha.update(data)
+                    target.write(data)
+                    left -= len(data)
+            parts.append({"name": name, "size": count, "sha256": sha.hexdigest()})
+            print(f"{name}: {count} bytes", file=sys.stderr)
+            remaining -= count
+    if digest(kernel, *(out / part["name"] for part in parts)) != canonical:
+        raise ValueError(f"{rootfs.name} changed while assembling")
+    entry["rootfs_parts"] = parts
+    return entry, {part["name"]: part["sha256"] for part in parts}
+
+
+def publish_index(out, doc, sums):
+    raw = (json.dumps(doc, indent=2) + "\n").encode()
+    sums["index.json"] = hashlib.sha256(raw).hexdigest()
+    write_atomic(out / "SHA256SUMS", "".join(f"{sha}  {name}\n" for name, sha in sums.items()).encode())
+    write_atomic(out / "index.json", raw)
+
+
+def assemble(out, limit):
+    kernel = out / "vmlinux"
+    sums = {}
+    for path in (kernel, out / "execenv", out / "execenvctl"):
+        if path == kernel or path.exists():
+            check_asset(path, limit)
+            sums[path.name] = digest(path)
+    doc = {"kernel": kernel.name, "images": []}
+    for path in sorted(out.glob("rootfs-*.ext4")):
+        image = path.name.removeprefix("rootfs-").removesuffix(".ext4")
+        entry, checksums = image_entry(out, image, kernel, path, limit)
+        doc["images"].append(entry)
+        sums.update(checksums)
+    publish_index(out, doc, sums)
+
+
+def pin(out, image, kernel, rootfs, limit):
+    doc = json.loads((out / "index.json").read_text())
+    sums = {}
+    sums_path = out / "SHA256SUMS"
+    if sums_path.exists():
+        for line in sums_path.read_text().splitlines():
+            if line.strip() and not line.lstrip().startswith("#"):
+                sha, name = line.split()
+                sums[name] = sha
+    existing = next((entry for entry in doc["images"] if entry["id"] == image), None)
+    if existing is not None:
+        if existing["hash"] != digest(kernel, rootfs):
+            raise ValueError(f"id {image} hash would change; refusing")
+        return
+    entry, checksums = image_entry(out, image, kernel, rootfs, limit)
+    for name, sha in checksums.items():
+        if name in sums and sums[name] != sha:
+            raise ValueError(f"checksum for {name} would change; refusing")
+    doc["images"].append(entry)
+    sums.update(checksums)
+    publish_index(out, doc, sums)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("assemble").add_argument("out", type=Path)
+    p = commands.add_parser("pin")
+    p.add_argument("--dir", dest="out", type=Path, required=True)
+    p.add_argument("--id", required=True)
+    p.add_argument("--kernel", type=Path, required=True)
+    p.add_argument("--rootfs", type=Path, required=True)
+    args = parser.parse_args()
+    limit = int(os.environ.get("EXECENV_RELEASE_ASSET_LIMIT", ASSET_LIMIT))
+    if not 2 <= limit <= ASSET_LIMIT:
+        raise ValueError("invalid release asset limit")
+    if args.command == "assemble":
+        assemble(args.out, limit)
+    else:
+        pin(args.out, args.id, args.kernel, args.rootfs, limit)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as err:
+        sys.exit(str(err))

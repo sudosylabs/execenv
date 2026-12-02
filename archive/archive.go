@@ -196,7 +196,7 @@ func Read(r io.Reader, visit Visit) (string, error) {
 		defer g.Close()
 		body = g
 	case CodecZstd:
-		z, err := zstd.NewReader(br)
+		z, err := zstd.NewReader(br, zstd.WithDecoderConcurrency(1))
 		if err != nil {
 			return "", execenv.ErrInvalid
 		}

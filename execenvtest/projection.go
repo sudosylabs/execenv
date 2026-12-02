@@ -3,7 +3,9 @@ package execenvtest
 import (
 	"bytes"
 	"errors"
+	"io"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sudosylabs/execenv"
@@ -75,4 +77,65 @@ func runProjection(t *testing.T, factory Factory) {
 			t.Fatal(err)
 		}
 	})
+	t.Run("journal handles byte limit names across mutations", func(t *testing.T) {
+		host := factory(t, Config{})
+		env, fence := occupyRunning(t, host, "long-names")
+		defer env.Revoke(t.Context())
+		ctx := t.Context()
+		name := strings.Repeat("a", 255)
+		target := strings.Repeat("é", 127) + "z"
+		input := func(value string) *execenv.ContentReference {
+			t.Helper()
+			ref, err := env.UploadProjectionContent(ctx, fence, strings.NewReader(value))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &ref
+		}
+		if _, err := env.InitializeProjection(ctx, execenv.ProjectionInitialization{Fence: fence, MutationID: "init"}); err != nil {
+			t.Fatal(err)
+		}
+		apply := func(id string, from uint64, mutations ...execenv.ProjectionMutation) {
+			t.Helper()
+			for i := range mutations {
+				mutations[i].JournalCursor = from + uint64(i) + 1
+				mutations[i].Kind = execenv.ProjectionFile
+			}
+			if _, err := env.ApplyProjection(ctx, execenv.ProjectionApply{
+				Fence: fence, MutationID: id, FromWorkspaceCursor: from,
+				ThroughWorkspaceCursor: from + uint64(len(mutations)), Mutations: mutations,
+			}); err != nil {
+				t.Fatalf("%s: %v", id, err)
+			}
+		}
+		apply("create", 0,
+			execenv.ProjectionMutation{EntryID: "source", Operation: execenv.ProjectionCreate, Path: name, ResultingContentVersion: "v1", Content: input("first")},
+			execenv.ProjectionMutation{EntryID: "target", Operation: execenv.ProjectionCreate, Path: target, ResultingContentVersion: "v1", Content: input("second")},
+		)
+		apply("replace", 2, execenv.ProjectionMutation{
+			EntryID: "source", Operation: execenv.ProjectionWrite, Path: name,
+			ExpectedContentVersion: "v1", ResultingContentVersion: "v2", Content: input("new"),
+		})
+		apply("move", 3,
+			execenv.ProjectionMutation{EntryID: "target", Operation: execenv.ProjectionDelete, Path: target, ExpectedContentVersion: "v1"},
+			execenv.ProjectionMutation{EntryID: "source", Operation: execenv.ProjectionMove, Path: name, DestinationPath: target, ExpectedContentVersion: "v2"},
+		)
+		r, err := env.ReadFile(ctx, target, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(r)
+		_ = r.Close()
+		if err != nil || string(b) != "new" {
+			t.Fatalf("read moved file: %q, %v", b, err)
+		}
+		apply("delete", 5, execenv.ProjectionMutation{EntryID: "source", Operation: execenv.ProjectionDelete, Path: target, ExpectedContentVersion: "v2"})
+		if _, err := env.ReadFile(ctx, target, 0); !errors.Is(err, execenv.ErrNotFound) {
+			t.Fatalf("read deleted file = %v", err)
+		}
+		if execenv.ValidatePath(target+"x") == nil {
+			t.Fatal("accepted a filename above 255 bytes")
+		}
+	})
+
 }

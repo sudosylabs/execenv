@@ -42,6 +42,9 @@ func TestNewCleansStaleGrantsAndLocksWorkDir(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(workDir, "grants", "stale", incompleteName), []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	imageDir := t.TempDir()
 	image := writeCatalogImage(t, imageDir, "default", "root")
 	host, err := New(Config{WorkDir: workDir, Images: []Image{image}, Capacity: execenv.DefaultGrant.Times(1)})

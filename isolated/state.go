@@ -3,6 +3,7 @@ package isolated
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -14,6 +15,7 @@ import (
 // restarted host needs to adopt the grant: who it is, where its control
 // stands, and how to find its machine.
 const stateName = "state.json"
+const incompleteName = ".creating"
 
 // grantState is written whole, atomically, each time it changes.
 type grantState struct {
@@ -83,12 +85,29 @@ func (r *netRecord) attach() (*netAttach, error) {
 		return nil, err
 	}
 	att := &netAttach{Dev: r.Dev, MAC: r.MAC, GuestIP: r.GuestIP, HostIP: r.HostIP, Prefix: r.Prefix, Allow: allow}
-	att.cleanup = func() { releaseAttach(att) }
+	att.cleanup = func() error { return releaseAttach(att) }
 	return att, nil
 }
 
 func statePath(workDir string, id execenv.ID) string {
 	return filepath.Join(workDir, "grants", string(id), stateName)
+}
+
+// createGrantDir publishes a marked directory before any machine can start.
+// A crash before publication leaves only an empty staging directory.
+func createGrantDir(dir string, id execenv.ID) error {
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("grant directory %q already exists or could not be checked", id)
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(filepath.Dir(dir)), ".grant-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	if err := os.WriteFile(filepath.Join(stage, incompleteName), []byte(id), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(stage, dir)
 }
 
 // saveState replaces the grant's state file: a temporary file, synced,
@@ -121,12 +140,16 @@ func saveState(workDir string, s grantState) error {
 		_ = os.Remove(tmp.Name())
 		return err
 	}
-	dir, err := os.Open(filepath.Dir(path))
+	return syncPath(filepath.Dir(path))
+}
+
+func syncPath(path string) error {
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
-	return dir.Sync()
+	defer f.Close()
+	return f.Sync()
 }
 
 // clearLostGrant removes grant data while keeping the durable loss receipt.
@@ -146,9 +169,13 @@ func clearLostGrant(workDir string, id execenv.ID) error {
 	return nil
 }
 
-// loadStates reads every grant's state file. A grant directory without a
-// readable one is a grant that never finished starting.
+// loadStates inventories everything before the caller can clean up machines.
+// Only a creation marker together with an absent state proves an unfinished grant.
 func loadStates(workDir string) (map[execenv.ID]grantState, []string, error) {
+	return readStates(workDir, os.ReadFile)
+}
+
+func readStates(workDir string, read func(string) ([]byte, error)) (map[execenv.ID]grantState, []string, error) {
 	dir := filepath.Join(workDir, "grants")
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -161,13 +188,32 @@ func loadStates(workDir string) (map[execenv.ID]grantState, []string, error) {
 	var orphans []string
 	for _, entry := range entries {
 		if !entry.IsDir() {
-			continue
+			return nil, nil, fmt.Errorf("unexpected entry in grant state inventory %q", entry.Name())
 		}
-		body, err := os.ReadFile(filepath.Join(dir, entry.Name(), stateName))
+		path := filepath.Join(dir, entry.Name())
+		body, err := read(filepath.Join(path, stateName))
+		if errors.Is(err, os.ErrNotExist) {
+			if marker, markerErr := os.ReadFile(filepath.Join(path, incompleteName)); markerErr == nil && string(marker) == entry.Name() {
+				orphans = append(orphans, path)
+				continue
+			}
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("read grant state %q: %w", entry.Name(), err)
+		}
 		var s grantState
-		if err != nil || json.Unmarshal(body, &s) != nil || string(s.Spec.ID) != entry.Name() || execenv.ValidateSpec(s.Spec) != nil {
-			orphans = append(orphans, filepath.Join(dir, entry.Name()))
-			continue
+		if err := json.Unmarshal(body, &s); err != nil {
+			return nil, nil, fmt.Errorf("decode grant state %q: %w", entry.Name(), err)
+		}
+		badIdentity := s.Epoch == "" || s.Receipt.Fence.EnvironmentEpoch != s.Epoch ||
+			s.Receipt.Fence.ExecutionGrantID != s.Spec.ID || string(s.Spec.ID) != entry.Name()
+		switch s.Receipt.State {
+		case execenv.ControlRunning, execenv.ControlFrozen, execenv.ControlRevoked:
+		default:
+			return nil, nil, fmt.Errorf("invalid grant control state %q", entry.Name())
+		}
+		if badIdentity || execenv.ValidateSpec(s.Spec) != nil {
+			return nil, nil, fmt.Errorf("invalid grant state %q", entry.Name())
 		}
 		states[s.Spec.ID] = s
 	}

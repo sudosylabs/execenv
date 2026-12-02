@@ -85,3 +85,22 @@ func (zeros) Read(p []byte) (int, error) {
 	copy(p, bytes.Repeat([]byte{0}, len(p)))
 	return len(p), nil
 }
+
+func TestPlaceAtMaximumFilenameLength(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "content"
+	blob, err := store.Put(strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), strings.Repeat("x", 255))
+	if err := store.Place(blob, dest, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(dest); err != nil || string(raw) != body {
+		t.Fatalf("placed content could not be read: %v", err)
+	}
+}

@@ -4,7 +4,9 @@ package isolated
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -158,5 +160,105 @@ func TestLiveScreenOfAFullScreenProgram(t *testing.T) {
 			t.Fatalf("screen = alt %v %q", s.AltScreen, s.Text[:3])
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestLiveTemplateGrantCompletesTwoSuspendCycles(t *testing.T) {
+	host := liveShapedHost(t, 2)
+	template := host.templates.list()[0]
+	state := filepath.Join(template.dir, jailState)
+	memory := filepath.Join(template.dir, jailMemory)
+	before, err := Digest(state, memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownership := func() [2]syscall.Stat_t {
+		t.Helper()
+		var result [2]syscall.Stat_t
+		for i, path := range []string{state, memory} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result[i] = *info.Sys().(*syscall.Stat_t)
+		}
+		return result
+	}
+	owners := ownership()
+	env, err := host.Ensure(t.Context(), execenv.Spec{ID: "tpl-suspend", Image: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := env.(*environment)
+	templateState, err := os.Stat(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loadState, err := os.Stat(filepath.Join(e.inst.Machine().Jail, "root", jailState))
+	if err != nil || !os.SameFile(templateState, loadState) {
+		t.Fatalf("grant did not load from the prepared template: %v", err)
+	}
+	fence := runningFence(t, env)
+	sh := execenvtest.StartShell(t, env, fence, "held")
+	if err := sh.Type("retained=survived; echo set\"\"-done"); err != nil {
+		t.Fatal(err)
+	}
+	sh.Expect("set-done")
+	_ = sh.Attachment().Close()
+	initial, err := env.Process(t.Context(), "held")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cycle := range 2 {
+		fence.FenceRevision++
+		if _, err := env.Control(t.Context(), execenv.ControlRequest{Fence: fence, State: execenv.ControlFrozen}); err != nil {
+			t.Fatal(err)
+		}
+		ran, err := e.control.SuspendWhen(t.Context(), nil, func(receipt execenv.ControlReceipt) error {
+			return e.suspend(t.Context(), receipt)
+		})
+		if err != nil || !ran {
+			t.Fatalf("cycle %d suspend: %v", cycle+1, err)
+		}
+		if report, err := host.Ready(t.Context()); err != nil || report.CPUMillis.Reserved != 0 ||
+			report.MemoryBytes.Reserved != 0 || report.DiskBytes.Reserved != liveGrant.DiskBytes {
+			t.Fatalf("cycle %d reservations: %+v, %v", cycle+1, report, err)
+		}
+		fence.FenceRevision++
+		if _, err := env.Control(t.Context(), execenv.ControlRequest{Fence: fence, State: execenv.ControlRunning}); err != nil {
+			t.Fatal(err)
+		}
+		current, err := env.Process(t.Context(), "held")
+		if err != nil || !current.Running || current.PID != initial.PID || !current.Started.Equal(initial.Started) {
+			t.Fatalf("cycle %d process: %+v, %v", cycle+1, current, err)
+		}
+		typeAndExpect(t, env, fence, "held", current, "echo $retained-cycle", "survived-cycle")
+		t.Logf("completed suspend/resume cycle %d", cycle+1)
+	}
+	sibling, err := host.Ensure(t.Context(), execenv.Spec{ID: "tpl-sibling", Image: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sib := sibling.(*environment)
+	loadState, err = os.Stat(filepath.Join(sib.inst.Machine().Jail, "root", jailState))
+	if err != nil || !os.SameFile(templateState, loadState) {
+		t.Fatalf("sibling did not load the same unchanged template: %v", err)
+	}
+	sf := runningFence(t, sibling)
+	execenvtest.StartShell(t, sibling, sf, "sibling-process")
+	sf.FenceRevision++
+	if _, err := sibling.Control(t.Context(), execenv.ControlRequest{Fence: sf, State: execenv.ControlFrozen}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sibling.Revoke(t.Context()); err != nil {
+		t.Fatalf("revoke of a frozen live process: %v", err)
+	}
+	if after, err := Digest(state, memory); err != nil || after != before {
+		t.Fatalf("template contents changed across suspend cycles: %v", err)
+	}
+	for i, after := range ownership() {
+		if after.Uid != owners[i].Uid || after.Gid != owners[i].Gid || after.Mode != owners[i].Mode {
+			t.Fatal("snapshot template ownership or permissions changed")
+		}
 	}
 }

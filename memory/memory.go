@@ -4,6 +4,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -116,7 +117,7 @@ func New(cfg Config) (*Host, error) {
 			return nil, execenv.Error("memory", err)
 		}
 	}
-	seeds, err := seed.Open(seedDir)
+	seeds, err := seed.Open(seedDir, seed.Budget{})
 	if err != nil {
 		return nil, execenv.Error("memory", err)
 	}
@@ -227,6 +228,7 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 		return nil, execenv.Error("ensure", err)
 	}
 	spec.Resources = h.pool.Resolve(spec.Resources)
+	spec.Labels = maps.Clone(spec.Labels)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.unusable {
@@ -330,6 +332,23 @@ func (h *Host) expire(env *environment, r lifetime.Reason) {
 	} else {
 		_ = h.revokeExact(ctx, env)
 	}
+}
+
+// LookupEpoch resolves an epoch-bound handle for the remote server.
+func (h *Host) LookupEpoch(id execenv.ID, epoch string) (execenv.Env, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	env := h.grants[id]
+	if env == nil {
+		env = h.lost[id]
+	}
+	if env == nil {
+		return nil, execenv.ErrRevoked
+	}
+	if env.Epoch() != epoch {
+		return nil, execenv.ErrConflict
+	}
+	return env.public, nil
 }
 
 // Revoke destroys the grant if it exists.

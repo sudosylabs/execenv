@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Managed bootstrap and upgrade use Firecracker and jailer 1.17.0.
+  Drain the host before switching the runtime. Recover any suspended
+  grants with the old runtime first. Reusable templates are rebuilt.
+- Guest protocol 6 reports the input accepted by each feed separately
+  from input that the process had already accepted. Upgrade the daemon
+  and installed images together. Remote protocol remains 4.
+- The release catalog supports ordered parts for disks that reach the
+  release asset limit. Older managers still support single-asset entries.
+- Host configuration can bound bytes and entries staged by concurrent
+  seed uploads.
+
+### Fixed
+
+- Original remote handles can read and revoke the same grant after a
+  daemon restart. Single-grant watches deliver the original epoch's
+  terminal event even when the ID is reused.
+- Startup preserves ambiguous grant state. Revoke and loss cleanup
+  retain ownership until VM and network destruction succeeds while
+  unrelated grants continue to operate.
+- Guest handshakes honor cancellation and accept only the host's vsock
+  CID. Monitor signals use a verified process handle.
+- Suspension saves a separate pair of snapshot files and preserves the
+  template's immutable load inputs.
+- Fresh bootstrap can fetch the tagged daemon, and rebootstrap
+  preserves certificate-only authentication. Remote transports reject
+  redirects.
+- Live limit updates can clear individual device buckets, and
+  projection operations honor 255-byte path components.
+- Timed-out reads keep their process attachment's idle hold. Labels
+  remain independent of caller and subscriber maps.
+
 ## v0.8.0
 
 ### Changed

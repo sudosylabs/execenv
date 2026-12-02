@@ -88,19 +88,27 @@ fi
 
 mkdir -p "$OUT"
 STAGING=$(mktemp -d "${OUT}/staging.XXXXXX")
-trap 'rm -rf "$STAGING" "$OUT/root.tar"' EXIT
+CONTAINER=
+cleanup() {
+	if [ -n "$CONTAINER" ]; then
+		"$CLI" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+	fi
+	rm -rf "$STAGING" "$OUT/root.tar"
+}
+trap cleanup EXIT
 
 REF=$SOURCE
 if [ -n "$DOCKERFILE" ]; then
-	REF=execenv-bake:local
-	"$CLI" build --platform linux/amd64 -f "$DOCKERFILE" -t "$REF" "$(dirname "$DOCKERFILE")"
+	"$CLI" build --platform linux/amd64 -f "$DOCKERFILE" --iidfile "$STAGING/image-id" "$(dirname "$DOCKERFILE")"
+	REF=$(cat "$STAGING/image-id")
+	rm "$STAGING/image-id"
 fi
 
-NAME=execenv-bake-export
-"$CLI" rm -f "$NAME" >/dev/null 2>&1 || true
-"$CLI" create --platform linux/amd64 --name "$NAME" "$REF" >/dev/null
-"$CLI" export "$NAME" -o "$OUT/root.tar"
-"$CLI" rm -f "$NAME" >/dev/null
+CONTAINER=$("$CLI" create --platform linux/amd64 "$REF")
+"$CLI" export "$CONTAINER" -o "$OUT/root.tar"
+"$CLI" rm "$CONTAINER" >/dev/null
+CONTAINER=
+
 tar -xf "$OUT/root.tar" -C "$STAGING"
 rm -f "$OUT/root.tar"
 
@@ -121,7 +129,7 @@ rm -f "$STAGING/var/lib/systemd/random-seed" "$STAGING/var/lib/urandom/random-se
 : >"$STAGING/etc/machine-id"
 
 if [ -z "$SIZE" ]; then
-	bytes=$(du -sk "$STAGING" | awk '{print $1 * 1024}')
+	bytes=$(du -sk "$STAGING" | awk '{printf "%.0f\n", $1 * 1024}')
 	SIZE=$((bytes * 2 + 64 * 1024 * 1024))
 	if [ "$SIZE" -lt $((64 * 1024 * 1024)) ]; then
 		SIZE=$((64 * 1024 * 1024))

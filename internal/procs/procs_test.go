@@ -31,7 +31,7 @@ func newPipeProc() *pipeProc {
 func (p *pipeProc) Streams() map[execenv.Stream]io.Reader {
 	return map[execenv.Stream]io.Reader{execenv.StreamPTY: p.out}
 }
-func (p *pipeProc) WriteInput(_ context.Context, offset uint64, b []byte) (uint64, error) {
+func (p *pipeProc) WriteInput(_ context.Context, offset uint64, b []byte) (execenv.InputWrite, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var err error
@@ -40,7 +40,7 @@ func (p *pipeProc) WriteInput(_ context.Context, offset uint64, b []byte) (uint6
 		err = io.ErrShortWrite
 	}
 	n, _ := p.in.Write(b)
-	return offset + uint64(n), err
+	return execenv.InputWrite{From: offset, To: offset + uint64(n)}, err
 }
 func (p *pipeProc) CloseInput() error                            { return nil }
 func (p *pipeProc) Resize(context.Context, execenv.Window) error { return nil }

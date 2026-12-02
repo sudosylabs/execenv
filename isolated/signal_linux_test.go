@@ -5,6 +5,7 @@ package isolated
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"testing"
 	"time"
@@ -21,19 +22,23 @@ func TestProcessSuspensionAcknowledgement(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	pid := cmd.Process.Pid
-	if err := signalProcess(ctx, pid, true); err != nil {
+	start, ok := procStart(pid)
+	if !ok {
+		t.Fatal("cannot read child identity")
+	}
+	if err := signalProcess(ctx, pid, start, true); err != nil {
 		t.Fatal(err)
 	}
 	if stopped, err := processState(pid, true); err != nil || !stopped {
 		t.Fatalf("not stopped: %v %v", stopped, err)
 	}
-	if err := signalProcess(ctx, pid, false); err != nil {
+	if err := signalProcess(ctx, pid, start, false); err != nil {
 		t.Fatal(err)
 	}
 	if running, err := processState(pid, false); err != nil || !running {
 		t.Fatalf("not resumed: %v %v", running, err)
 	}
-	if err := signalProcess(ctx, 0, true); !errors.Is(err, execenv.ErrUnavailable) {
+	if err := signalProcess(ctx, 0, 0, true); !errors.Is(err, execenv.ErrUnavailable) {
 		t.Fatalf("missing process acknowledged: %v", err)
 	}
 }
@@ -98,5 +103,21 @@ func isClosed(c <-chan struct{}) bool {
 		return true
 	case <-time.After(50 * time.Millisecond):
 		return false
+	}
+}
+
+func TestVerifiedPIDRefusesChangedIdentity(t *testing.T) {
+	pid := os.Getpid()
+	start, ok := procStart(pid)
+	if !ok {
+		t.Fatal("cannot read test process identity")
+	}
+	called := false
+	fd, err := openVerifiedPID(pid, start, func(int) (uint64, bool) {
+		called = true
+		return start + 1, true
+	})
+	if fd != -1 || !errors.Is(err, os.ErrProcessDone) || !called {
+		t.Fatalf("changed process identity returned fd=%d err=%v", fd, err)
 	}
 }

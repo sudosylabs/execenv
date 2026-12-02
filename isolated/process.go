@@ -59,19 +59,16 @@ func (p *processInstance) Connect(ctx context.Context) (net.Conn, error) {
 	// Retry until ctx ends: the guest helper is not listening the instant
 	// Start returns.
 	sock := p.sock
-	var last error
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
 	for {
 		conn, err := dialGuest(ctx, sock, agent.LinkPort)
 		if err == nil {
 			return conn, nil
 		}
-		last = err
 		select {
 		case <-ctx.Done():
-			if last == nil {
-				last = ctx.Err()
-			}
-			return nil, execenv.ErrUnavailable
+			return nil, errors.Join(execenv.ErrUnavailable, ctx.Err())
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
@@ -83,9 +80,42 @@ func dialGuest(ctx context.Context, sock string, port uint32) (net.Conn, error) 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := fmt.Fprintf(conn, "CONNECT %d\n", port); err != nil {
+	err = guestHandshake(ctx, conn, func() error {
+		return connectGuest(conn, port)
+	})
+	if err != nil {
 		_ = conn.Close()
 		return nil, err
+	}
+	return conn, nil
+}
+
+// guestHandshake interrupts established-connection I/O on cancellation.
+// Wait for the cancellation callback before restoring the connection deadline.
+func guestHandshake(ctx context.Context, conn net.Conn, exchange func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return err
+		}
+	}
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+		close(done)
+	})
+	err := exchange()
+	if !stop() {
+		<-done
+	}
+	return errors.Join(ctx.Err(), err, conn.SetDeadline(time.Time{}))
+}
+
+func connectGuest(conn net.Conn, port uint32) error {
+	if _, err := fmt.Fprintf(conn, "CONNECT %d\n", port); err != nil {
+		return err
 	}
 	// The answer is one line, "OK" and possibly the host-side port. Read it
 	// a byte at a time so nothing of the link's first bytes is consumed.
@@ -93,8 +123,7 @@ func dialGuest(ctx context.Context, sock string, port uint32) (net.Conn, error) 
 	one := make([]byte, 1)
 	for len(line) < cap(line) {
 		if _, err := io.ReadFull(conn, one); err != nil {
-			_ = conn.Close()
-			return nil, execenv.ErrUnavailable
+			return execenv.ErrUnavailable
 		}
 		if one[0] == '\n' {
 			break
@@ -102,10 +131,9 @@ func dialGuest(ctx context.Context, sock string, port uint32) (net.Conn, error) 
 		line = append(line, one[0])
 	}
 	if s := string(line); s != "OK" && !strings.HasPrefix(s, "OK ") {
-		_ = conn.Close()
-		return nil, execenv.ErrUnavailable
+		return execenv.ErrUnavailable
 	}
-	return conn, nil
+	return nil
 }
 
 func (l *processLauncher) Start(ctx context.Context, req startRequest) (instance, error) {
@@ -141,7 +169,7 @@ func (l *processLauncher) Start(ctx context.Context, req startRequest) (instance
 	}
 	p := &processInstance{}
 	if req.Attach != nil {
-		p.release = append(p.release, func() error { req.Attach.close(); return nil })
+		p.release = append(p.release, req.Attach.close)
 	}
 	fail := func(err error) (instance, error) {
 		if cleanupErr := p.releaseResources(); cleanupErr != nil {
@@ -243,7 +271,11 @@ func (l *processLauncher) Start(ctx context.Context, req startRequest) (instance
 		Net: netRecordOf(req.Attach),
 	}
 	p.pid, p.start, p.rec, p.sock, p.api, p.done = pid, start, rec, rec.Sock, rec.API, done
-	if err := l.bring(ctx, req, p); err != nil {
+	err = execenv.ErrUnavailable
+	if start != 0 {
+		err = l.bring(ctx, req, p)
+	}
+	if err != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		stopErr := p.Stop(stopCtx)
 		cancel()
@@ -261,18 +293,18 @@ func (l *processLauncher) Adopt(_ context.Context, m machine) (instance, error) 
 	if start, ok := procStart(m.PID); !ok || start != m.Start || m.PID <= 0 {
 		return nil, execenv.ErrLost
 	}
-	l.uids.claim(m.UID)
 	att, err := m.Net.attach()
 	if err != nil {
 		return nil, execenv.ErrLost
 	}
+	l.uids.claim(m.UID)
 	release := []func() error{
 		func() error { l.uids.release(m.UID); return nil },
 		jailLayout{dir: m.Jail}.remove,
 		func() error { removeJailCgroups(m.Exec); return nil },
 	}
 	if att != nil {
-		release = append(release, func() error { att.close(); return nil })
+		release = append(release, att.close)
 	}
 	return &processInstance{pid: m.PID, start: m.Start, rec: m, sock: m.Sock, api: m.API, release: release, done: watchExit(m.PID, m.Start)}, nil
 }
@@ -295,9 +327,13 @@ func (l *processLauncher) cleanStale(keep []machine) error {
 			nets = append(nets, att)
 		}
 	}
-	killJailed(l.uids, uids)
+	if err := killJailed(l.uids, uids); err != nil {
+		return err
+	}
 	// The other monitors are gone, so their taps can be deleted.
-	cleanStaleLinks(nets)
+	if err := cleanStaleLinks(nets); err != nil {
+		return err
+	}
 	execs, err := os.ReadDir(l.jailBase())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -333,11 +369,11 @@ func (l *processLauncher) cleanStale(keep []machine) error {
 func (p *processInstance) Done() <-chan struct{} { return p.done }
 
 func (p *processInstance) Pause(ctx context.Context) error {
-	return signalProcess(ctx, p.pid, true)
+	return signalProcess(ctx, p.pid, p.start, true)
 }
 
 func (p *processInstance) Resume(ctx context.Context) error {
-	return signalProcess(ctx, p.pid, false)
+	return signalProcess(ctx, p.pid, p.start, false)
 }
 
 func (p *processInstance) Stop(ctx context.Context) error {
@@ -350,13 +386,9 @@ func (p *processInstance) Stop(ctx context.Context) error {
 	select {
 	case <-p.done:
 	default:
-		// Only the recorded machine is killed: a pid whose start time
-		// changed is someone else's.
-		if start, ok := procStart(p.pid); ok && (p.start == 0 || start == p.start) {
-			if proc, err := os.FindProcess(p.pid); err == nil {
-				if err := proc.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-					return err
-				}
+		if p.start != 0 {
+			if err := killProcess(p.pid, p.start); err != nil {
+				return err
 			}
 		}
 	}

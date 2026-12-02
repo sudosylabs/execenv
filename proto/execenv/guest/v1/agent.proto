@@ -149,8 +149,12 @@ message FeedRequest {
 }
 
 message FeedResponse {
+  // The guest input high-water mark, including previously accepted data.
   uint64 offset = 1;
   bool closed = 2;
+  // The first byte accepted by this feed, or offset if none were accepted.
+  uint64 from = 3;
+  bool timed_out = 4;
 }
 
 message ResizeRequest {

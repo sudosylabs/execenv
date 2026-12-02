@@ -3,7 +3,6 @@ package isolated
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 
 	"github.com/sudosylabs/execenv"
@@ -54,7 +53,6 @@ func (e *environment) suspend(ctx context.Context, done execenv.ControlReceipt) 
 		return nil
 	}
 	if err := s.Save(ctx, e.suspendDir()); err != nil {
-		_ = os.RemoveAll(e.suspendDir())
 		e.mu.Lock()
 		e.client = client
 		e.mu.Unlock()
@@ -85,7 +83,7 @@ func (e *environment) suspend(ctx context.Context, done execenv.ControlReceipt) 
 	if client != nil {
 		_ = client.Close()
 	}
-	old.End(execenv.ErrFrozen)
+	old.Disconnect(execenv.ErrFrozen)
 	return e.finishSuspend(ctx, done)
 }
 
@@ -107,7 +105,7 @@ func (e *environment) stopSuspendedMachine(ctx context.Context, inst instance) e
 		return err
 	}
 	e.mu.Lock()
-	e.inst, e.paused = nil, false
+	e.inst, e.paused, e.attach = nil, false, nil
 	e.mu.Unlock()
 	return e.host.pool.Replace(e.id, execenv.Resources{DiskBytes: e.spec.Resources.DiskBytes})
 }
@@ -131,10 +129,19 @@ func (e *environment) resume(ctx context.Context) error {
 	fail := func(err error) error {
 		return errors.Join(err, h.pool.Replace(e.id, execenv.Resources{DiskBytes: e.spec.Resources.DiskBytes}))
 	}
+	e.mu.Lock()
+	pendingAttach := e.attach
+	e.mu.Unlock()
+	if err := pendingAttach.close(); err != nil {
+		return fail(err)
+	}
 	var att *netAttach
 	if e.spec.Network == execenv.NetworkAllowlist {
 		var err error
 		att, err = h.attach.Setup(e.id, append([]string(nil), h.cfg.Allow...))
+		e.mu.Lock()
+		e.attach = att
+		e.mu.Unlock()
 		if err != nil {
 			return fail(err)
 		}
@@ -161,10 +168,7 @@ func (e *environment) resume(ctx context.Context) error {
 			}
 			return err
 		}
-		if att != nil {
-			att.close()
-		}
-		return fail(err)
+		return fail(errors.Join(err, att.close()))
 	}
 	e.mu.Lock()
 	e.inst, e.suspended = inst, false
@@ -185,9 +189,9 @@ func (e *environment) resume(ctx context.Context) error {
 		return e.recontainThaw(inst, err)
 	}
 	e.manager().Thaw()
-	_ = os.RemoveAll(e.suspendDir())
 	e.mu.Lock()
 	e.adoptPending, e.frozen = false, false
+	e.discardSnapshot = true
 	e.mu.Unlock()
 	e.timer.ArmIdle(e.spec.IdleTimeout)
 	return nil

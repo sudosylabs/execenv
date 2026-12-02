@@ -409,3 +409,64 @@ func TestCheckKernelConfig(t *testing.T) {
 		t.Fatalf("missing process events should fail: %v\n%s", err, out)
 	}
 }
+
+func TestReleaseAssetUploadResumesAndRefusesChangedBytes(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("release publication fixture requires jq")
+	}
+	root := t.TempDir()
+	local, remote := filepath.Join(root, "local"), filepath.Join(root, "remote")
+	for _, dir := range []string{local, remote} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stub := `#!/bin/sh
+set -eu
+[ "$1" = release ]
+case $2 in
+view)
+    if [ -f "$FAKE_RELEASE/asset" ]; then
+        printf '%s\n' '{"assets":[{"name":"asset"}]}'
+    else
+        printf '%s\n' '{"assets":[]}'
+    fi
+    ;;
+upload)
+    test ! -f "$FAKE_RELEASE/asset"
+    cp "$4" "$FAKE_RELEASE/asset"
+    ;;
+download)
+    [ "$5" = asset ]
+    cp "$FAKE_RELEASE/asset" "$7/asset"
+    ;;
+*) exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(root, "gh"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	asset := filepath.Join(local, "asset")
+	if err := os.WriteFile(asset, []byte("verified artifact"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	upload := func() ([]byte, error) {
+		cmd := exec.Command("sh", filepath.Join("scripts", "upload-release-assets"), "v-test", asset)
+		cmd.Env = append(os.Environ(), "PATH="+root+":"+os.Getenv("PATH"), "FAKE_RELEASE="+remote)
+		return cmd.CombinedOutput()
+	}
+	for range 2 {
+		if out, err := upload(); err != nil {
+			t.Fatalf("release asset upload fixture: %v\n%s", err, out)
+		}
+	}
+	if err := os.WriteFile(asset, []byte("different artifact"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := upload(); err == nil {
+		t.Fatal("retry replaced an existing release asset")
+	}
+	if got, err := os.ReadFile(filepath.Join(remote, "asset")); err != nil || string(got) != "verified artifact" {
+		t.Fatal("published local fixture changed")
+	}
+}

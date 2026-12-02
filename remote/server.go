@@ -256,6 +256,11 @@ func (timeoutInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc
 
 // env is the grant's current environment, refused unless epoch names it.
 func (h *server) env(id execenv.ID, epoch string) (execenv.Env, error) {
+	if resolver, ok := h.inner.(interface {
+		LookupEpoch(execenv.ID, string) (execenv.Env, error)
+	}); ok {
+		return resolver.LookupEpoch(id, epoch)
+	}
 	h.mu.Lock()
 	env, ok := h.envs[id]
 	h.mu.Unlock()

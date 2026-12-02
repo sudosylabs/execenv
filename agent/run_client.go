@@ -156,30 +156,39 @@ func (b *guestBackend) ref() *guestv1.ProcessRef {
 	return &guestv1.ProcessRef{Tag: b.tag, Pid: int32(b.pid), Started: timestamppb.New(b.started)}
 }
 
-func (b *guestBackend) WriteInput(ctx context.Context, offset uint64, data []byte) (uint64, error) {
+func (b *guestBackend) WriteInput(ctx context.Context, offset uint64, data []byte) (execenv.InputWrite, error) {
 	ctx, cancel := b.client.call(ctx)
 	defer cancel()
 	ref := b.ref()
+	receipt := execenv.InputWrite{From: offset, To: offset}
 	for len(data) > 0 {
 		n := min(len(data), wire.ChunkSize)
 		resp, err := b.client.agent.Feed(ctx, connect.NewRequest(&guestv1.FeedRequest{Process: ref, Offset: offset, Data: data[:n]}))
 		if err != nil {
-			return offset, b.client.failure("write_input", err)
+			return receipt, b.client.failure("write_input", err)
 		}
-		next := resp.Msg.GetOffset()
-		if next < offset {
-			return offset, execenv.ErrUnavailable
+		from, next := resp.Msg.GetFrom(), resp.Msg.GetOffset()
+		if from < offset || next < from || from < next && next-offset > uint64(n) {
+			return receipt, execenv.ErrUnavailable
 		}
-		if resp.Msg.GetClosed() {
-			return next, execenv.ErrClosed
+		if receipt.From == receipt.To {
+			receipt.From = from
+		} else if from != receipt.To {
+			return receipt, execenv.ErrUnavailable
 		}
-		if next-offset < uint64(n) {
-			return next, execenv.ErrUnavailable
+		receipt.To = next
+		switch {
+		case resp.Msg.GetTimedOut():
+			return receipt, context.DeadlineExceeded
+		case resp.Msg.GetClosed():
+			return receipt, execenv.ErrClosed
+		case next-offset < uint64(n):
+			return receipt, execenv.ErrUnavailable
 		}
 		data = data[min(uint64(len(data)), next-offset):]
 		offset = next
 	}
-	return offset, nil
+	return receipt, nil
 }
 
 // CloseInput closes the process's input.

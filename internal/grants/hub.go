@@ -93,7 +93,7 @@ func (h *Hub) compare() {
 	now, capacity := h.snap()
 	seen := make(map[execenv.ID]execenv.GrantInfo, len(now))
 	for _, g := range now {
-		seen[g.ID] = g
+		seen[g.ID] = copyGrant(g)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -111,10 +111,22 @@ func (h *Hub) compare() {
 			changed = append(changed, old)
 		}
 	}
+	previous := h.last
 	h.last = seen
 	capChanged := capacity != h.cap
 	h.cap = capacity
 	for s := range h.subs {
+		if s.only != nil {
+			id := *s.only
+			g, present := seen[id]
+			old := previous[id]
+			if !present || g.Epoch != s.epoch {
+				old.State = execenv.GrantRevoked
+				s.grant(old)
+				h.drop(s)
+				continue
+			}
+		}
 		for _, g := range changed {
 			s.grant(g)
 		}
@@ -122,6 +134,11 @@ func (h *Hub) compare() {
 			s.capacity(capacity)
 		}
 	}
+}
+
+func copyGrant(g execenv.GrantInfo) execenv.GrantInfo {
+	g.Labels = maps.Clone(g.Labels)
+	return g
 }
 
 func same(a, b execenv.GrantInfo) bool {
@@ -135,7 +152,7 @@ func (h *Hub) List() []execenv.GrantInfo {
 	defer h.mu.Unlock()
 	out := make([]execenv.GrantInfo, 0, len(h.last))
 	for _, g := range h.last {
-		out = append(out, g)
+		out = append(out, copyGrant(g))
 	}
 	return out
 }
@@ -167,7 +184,7 @@ func (h *Hub) WatchGrant(id execenv.ID) (execenv.GrantWatch, error) {
 	if !ok {
 		return nil, execenv.ErrNotFound
 	}
-	s := h.subscribe(&id)
+	s := h.subscribe(&id, g.Epoch)
 	s.grant(g)
 	return grantWatch{s}, nil
 }
@@ -177,7 +194,7 @@ func (h *Hub) WatchHost() execenv.HostWatch {
 	h.compare()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	s := h.subscribe(nil)
+	s := h.subscribe(nil, "")
 	for _, g := range h.last {
 		s.grant(g)
 	}
@@ -186,8 +203,8 @@ func (h *Hub) WatchHost() execenv.HostWatch {
 }
 
 // subscribe adds a watcher; the caller holds h.mu.
-func (h *Hub) subscribe(only *execenv.ID) *sub {
-	s := &sub{hub: h, only: only, pending: map[execenv.ID]execenv.GrantInfo{}}
+func (h *Hub) subscribe(only *execenv.ID, epoch string) *sub {
+	s := &sub{hub: h, only: only, epoch: epoch, pending: map[execenv.ID]execenv.GrantInfo{}}
 	s.cond = sync.NewCond(&s.mu)
 	h.subs[s] = struct{}{}
 	if h.ticking == nil {
@@ -216,8 +233,9 @@ func (h *Hub) unsubscribe(s *sub) {
 // sub is one watcher's pending changes: the latest state of each grant
 // that changed, in the order they first changed, and the capacity.
 type sub struct {
-	hub  *Hub
-	only *execenv.ID
+	hub   *Hub
+	only  *execenv.ID
+	epoch string
 
 	mu      sync.Mutex
 	cond    *sync.Cond
@@ -228,7 +246,7 @@ type sub struct {
 }
 
 func (s *sub) grant(g execenv.GrantInfo) {
-	if s.only != nil && *s.only != g.ID {
+	if s.only != nil && (*s.only != g.ID || s.epoch != g.Epoch) {
 		return
 	}
 	s.mu.Lock()
@@ -236,7 +254,10 @@ func (s *sub) grant(g execenv.GrantInfo) {
 	if _, ok := s.pending[g.ID]; !ok {
 		s.order = append(s.order, g.ID)
 	}
-	s.pending[g.ID] = g
+	s.pending[g.ID] = copyGrant(g)
+	if s.only != nil && g.State == execenv.GrantRevoked {
+		s.err = io.EOF
+	}
 	s.cond.Broadcast()
 }
 
@@ -293,22 +314,9 @@ func (s *sub) next(ctx context.Context) (execenv.HostEvent, error) {
 type grantWatch struct{ s *sub }
 
 func (w grantWatch) Next(ctx context.Context) (execenv.GrantInfo, error) {
-	w.s.mu.Lock()
-	ended := w.s.err == io.EOF
-	w.s.mu.Unlock()
-	if ended {
-		return execenv.GrantInfo{}, io.EOF
-	}
 	ev, err := w.s.next(ctx)
 	if err != nil {
 		return execenv.GrantInfo{}, err
-	}
-	if ev.Grant.State == execenv.GrantRevoked {
-		// The last state: the watch ends after it.
-		w.s.end(io.EOF)
-		w.s.hub.mu.Lock()
-		w.s.hub.drop(w.s)
-		w.s.hub.mu.Unlock()
 	}
 	return *ev.Grant, nil
 }

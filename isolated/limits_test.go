@@ -3,12 +3,16 @@ package isolated
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/unixsock"
 )
 
 func TestMachineIsSizedAndLimitedFromTheGrant(t *testing.T) {
@@ -117,4 +121,104 @@ func TestPartialLimitsUpdateRestoresPreviousLimits(t *testing.T) {
 	if current != limits {
 		t.Fatalf("limits after retry = %+v, want %+v", current, limits)
 	}
+}
+
+func TestLiveLimitPatchClearsBucketsAndRestoresDeviceState(t *testing.T) {
+	launch := &recordingLauncher{}
+	h := testHost(t, func() error { return nil }, launch)
+	h.cfg.Allow = []string{"192.0.2.1"}
+	env, err := h.Ensure(t.Context(), execenv.Spec{ID: "device-patch", Image: "default", Network: execenv.NetworkAllowlist})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence := runningFence(t, env)
+	var mu sync.Mutex
+	type buckets map[string]struct {
+		Size int64 `json:"size"`
+	}
+	actual := map[string]int64{}
+	rejectNetwork := false
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.HasPrefix(r.URL.Path, "/network-interfaces/") && rejectNetwork {
+			rejectNetwork = false
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var payload struct {
+			Disk buckets `json:"rate_limiter"`
+			RX   buckets `json:"rx_rate_limiter"`
+			TX   buckets `json:"tx_rate_limiter"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for device, replacements := range map[string]buckets{"disk": payload.Disk, "rx": payload.RX, "tx": payload.TX} {
+			for bucket, replacement := range replacements {
+				actual[device+"."+bucket] = replacement.Size
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	sock := monitorSocket(t, handler)
+	inst := launch.instance(env.ID())
+	inst.patchLimits = (&processInstance{api: sock}).UpdateLimits
+	set := func(limits execenv.Limits) {
+		t.Helper()
+		if err := env.UpdateLimits(t.Context(), fence, limits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assert := func(disk, ops, net int64) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if actual["disk.bandwidth"] != disk || actual["disk.ops"] != ops ||
+			actual["rx.bandwidth"] != net || actual["tx.bandwidth"] != net {
+			t.Fatalf("device buckets = %+v, want %d/%d/%d", actual, disk, ops, net)
+		}
+	}
+	all := execenv.Limits{DiskBytes: execenv.TokenBucket{Rate: 4096}, DiskOps: execenv.TokenBucket{Rate: 10}, NetworkBytes: execenv.TokenBucket{Rate: 8192}}
+	set(all)
+	assert(4096, 10, 8192)
+	part := all
+	part.DiskOps = execenv.TokenBucket{}
+	set(part)
+	assert(4096, 0, 8192)
+	set(execenv.Limits{})
+	assert(0, 0, 0)
+	mu.Lock()
+	rejectNetwork = true
+	mu.Unlock()
+	if err := env.UpdateLimits(t.Context(), fence, all); !errors.Is(err, execenv.ErrUnavailable) {
+		t.Fatalf("interrupted network patch: %v", err)
+	}
+	assert(0, 0, 0)
+	states, _, err := loadStates(h.cfg.WorkDir)
+	if err != nil || states[env.ID()].Spec.Limits != (execenv.Limits{}) || states[env.ID()].LimitsDirty {
+		t.Fatalf("rolled-back state was not durable: %v", err)
+	}
+	set(all)
+	assert(4096, 10, 8192)
+}
+
+func monitorSocket(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "em-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "sock")
+	ln, err := unixsock.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: handler}
+	go func() { _ = server.Serve(ln) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return sock
 }

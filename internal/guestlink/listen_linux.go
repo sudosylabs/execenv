@@ -46,22 +46,41 @@ func (l *guestListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, execenv.ErrUnavailable
 	}
-	var nfd int
-	var accErr error
-	err = raw.Read(func(fd uintptr) bool {
-		nfd, _, accErr = unix.Accept4(int(fd), unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK)
-		if accErr == unix.EAGAIN || accErr == unix.EWOULDBLOCK {
-			return false
+	fd, err := acceptHostPeer(func() (int, unix.Sockaddr, error) {
+		var fd int
+		var peer unix.Sockaddr
+		var accErr error
+		err := raw.Read(func(listener uintptr) bool {
+			fd, peer, accErr = unix.Accept4(int(listener), unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK)
+			return accErr != unix.EAGAIN && accErr != unix.EWOULDBLOCK
+		})
+		if err != nil {
+			return -1, nil, err
 		}
-		return true
-	})
+		return fd, peer, accErr
+	}, unix.Close)
 	if err != nil {
 		return nil, err
 	}
-	if accErr != nil {
-		return nil, accErr
+	return &guestConn{f: os.NewFile(uintptr(fd), "guest")}, nil
+}
+
+func acceptHostPeer(accept func() (int, unix.Sockaddr, error), closeFD func(int) error) (int, error) {
+	for {
+		fd, peer, err := accept()
+		if err != nil {
+			return -1, err
+		}
+		if isHostPeer(peer) {
+			return fd, nil
+		}
+		_ = closeFD(fd)
 	}
-	return &guestConn{f: os.NewFile(uintptr(nfd), "guest")}, nil
+}
+
+func isHostPeer(peer unix.Sockaddr) bool {
+	addr, ok := peer.(*unix.SockaddrVM)
+	return ok && addr != nil && addr.CID == unix.VMADDR_CID_HOST
 }
 
 func (l *guestListener) Close() error {
