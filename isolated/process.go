@@ -120,20 +120,20 @@ func connectGuest(conn net.Conn, port uint32) error {
 	// The answer is one line, "OK" and possibly the host-side port. Read it
 	// a byte at a time so nothing of the link's first bytes is consumed.
 	line := make([]byte, 0, 32)
-	one := make([]byte, 1)
+	var one [1]byte
 	for len(line) < cap(line) {
-		if _, err := io.ReadFull(conn, one); err != nil {
+		if _, err := io.ReadFull(conn, one[:]); err != nil {
 			return execenv.ErrUnavailable
 		}
 		if one[0] == '\n' {
+			if s := string(line); s == "OK" || strings.HasPrefix(s, "OK ") {
+				return nil
+			}
 			break
 		}
 		line = append(line, one[0])
 	}
-	if s := string(line); s != "OK" && !strings.HasPrefix(s, "OK ") {
-		return execenv.ErrUnavailable
-	}
-	return nil
+	return execenv.ErrUnavailable
 }
 
 func (l *processLauncher) Start(ctx context.Context, req startRequest) (instance, error) {
@@ -181,7 +181,8 @@ func (l *processLauncher) Start(ctx context.Context, req startRequest) (instance
 	if err != nil {
 		return nil, err
 	}
-	p.release = append(p.release, func() error { l.uids.release(uid); return nil })
+	// Keep the identity until its owned tap has also been deleted.
+	p.release = append([]func() error{func() error { l.uids.release(uid); return nil }}, p.release...)
 	// The guest formats nothing: the host creates the empty writable disk
 	// and the guest mounts it. The host never mounts this disk, because its
 	// blocks are written by the guest kernel.
