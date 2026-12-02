@@ -10,7 +10,7 @@ on:
         required: true
         type: string
       runner:
-        description: Runner label for the large disk
+        description: Runner label for baking and staging the large disk
         required: false
         default: ubuntu-latest
         type: string
@@ -54,7 +54,7 @@ jobs:
 
   pin:
     needs: bake
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     permissions:
       contents: write
     steps:

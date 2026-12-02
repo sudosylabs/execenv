@@ -116,6 +116,15 @@ If a required check cannot run on your machine, explain why in the pull
 request and list the checks you did run. Isolation-tagged tests and guest
 network proofs are allowed to stay opt-in.
 
+## Publish the default image
+
+The manual `default` workflow uses its `runner` input for both baking
+and release staging. Select a runner with space to unpack the source
+filesystem, build the ext4 disk, and hold the reconstructed disk's
+upload parts. Staging can hold the full disk and its parts at the same
+time. The workflow adds the default image to an existing version tag
+using that tag's agent.
+
 ## Commits
 
 Use concise messages that describe the outcome, for example:
