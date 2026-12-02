@@ -1,17 +1,19 @@
 # Changelog
 
-## Unreleased
+## v0.9.0
 
 ### Changed
 
 - Managed bootstrap and upgrade use Firecracker and jailer 1.17.0.
-  Drain the host before switching the runtime. Recover any suspended
-  grants with the old runtime first. Reusable templates are rebuilt.
+  Recover any suspended grants with the old runtime, then drain the host
+  before upgrading. Reusable templates are rebuilt. See the
+  [upgrade instructions](README.md#upgrade).
 - Guest protocol 6 reports the input accepted by each feed separately
   from input that the process had already accepted. Upgrade the daemon
   and installed images together. Remote protocol remains 4.
 - The release catalog supports ordered parts for disks that reach the
-  release asset limit. Older managers still support single-asset entries.
+  release asset limit. Use `execenvctl` v0.9.0 to install disks split
+  across multiple assets. Older managers still support single-asset entries.
 - Host configuration can bound bytes and entries staged by concurrent
   seed uploads.
 
