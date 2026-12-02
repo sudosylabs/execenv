@@ -140,23 +140,60 @@ func TestLiveScratchHomeAndDiskWorkspace(t *testing.T) {
 	}
 }
 
-// TestLiveStaleCleanupAfterCrash abandons a running grant without revoke,
-// as a crashed daemon would, and loses its state file, so the new host on
-// the same work directory has nothing to adopt it by. The new host must
-// release the grant's processes, jails and grant links.
+// TestLiveStaleCleanupAfterCrash leaves a booted machine before Ensure
+// would publish its state. The creation marker identifies it as unfinished.
 func TestLiveStaleCleanupAfterCrash(t *testing.T) {
 	workDir := t.TempDir()
 	first := liveHost(t, 1, workDir)
-	if _, err := first.Ensure(t.Context(), execenv.Spec{ID: "grant-1", Image: "default"}); err != nil {
+	t.Cleanup(func() { _ = first.lock.Close() })
+	const id execenv.ID = "grant-1"
+	dir := filepath.Dir(statePath(workDir, id))
+	if err := createGrantDir(dir, id); err != nil {
 		t.Fatal(err)
 	}
-	// A crash: the jailed monitor keeps running, the lock is released.
-	_ = first.lock.Close()
-	if err := os.Remove(statePath(workDir, "grant-1")); err != nil {
+	att, err := first.attach.Setup(id, []string{"192.0.2.1"})
+	if att != nil {
+		t.Cleanup(func() {
+			if err := att.close(); err != nil {
+				t.Errorf("clean up unfinished grant link: %v", err)
+			}
+		})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := first.cfg.Images[0]
+	inst, err := first.launch.Start(t.Context(), startRequest{
+		ID:        id,
+		Kernel:    image.Kernel,
+		Rootfs:    image.Rootfs,
+		TreeDir:   filepath.Join(dir, workspaceName),
+		Disk:      filepath.Join(dir, diskName),
+		Resources: liveGrant,
+		Attach:    att,
+		Epoch:     "unpublished",
+	})
+	if inst != nil {
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := inst.Stop(ctx); err != nil {
+				t.Errorf("clean up unfinished machine: %v", err)
+			}
+		})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The daemon exits after launching the machine but before saving state.
+	if err := first.lock.Close(); err != nil {
 		t.Fatal(err)
 	}
 	second := liveHost(t, 1, workDir)
 	t.Cleanup(func() { revokeAll(second) })
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("unfinished grant directory survived restart: %v", err)
+	}
 	pool := newJailUIDs(0)
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
