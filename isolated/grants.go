@@ -47,6 +47,9 @@ func (e *environment) info() (execenv.GrantInfo, bool) {
 	receipt, lost := e.control.Peek()
 	e.mu.Lock()
 	revoked, suspended, started := e.revoked, e.suspended, e.started
+	// stop marks a lost environment under e.mu before the control
+	// publishes the loss, so a snapshot between the two still sees it lost.
+	lost = lost || e.lost
 	e.mu.Unlock()
 	info := execenv.GrantInfo{
 		ID: e.id, Epoch: e.control.Epoch(), Image: e.spec.Image, Network: e.spec.Network,

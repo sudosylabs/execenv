@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.1
+
+### Fixed
+
+- A single-grant watch reports a lost grant as lost. Since v0.9.0 a watch
+  could instead end with a revoked event and `io.EOF` when the host listed
+  grants while the loss was being recorded, on both memory and isolated hosts.
+
 ## v0.9.0
 
 ### Changed
