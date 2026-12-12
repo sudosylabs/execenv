@@ -50,6 +50,16 @@ func Restore(epoch string, receipt execenv.ControlReceipt) *State {
 	return s
 }
 
+// RestoreLost preserves the cause of an already terminal receipt. Replaying
+// Lose would skip an epoch whose stored state is already revoked.
+func RestoreLost(epoch string, receipt execenv.ControlReceipt) *State {
+	receipt.State, receipt.Confirmed = execenv.ControlRevoked, true
+	s := Restore(epoch, receipt)
+	s.lost = true
+	s.seen.Store(&seen{receipt: receipt, lost: true})
+	return s
+}
+
 // Peek is the receipt as the last control left it, and whether the epoch
 // was lost, without waiting for one under way.
 func (s *State) Peek() (execenv.ControlReceipt, bool) {

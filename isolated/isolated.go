@@ -517,6 +517,9 @@ func (h *Host) completeEnsure(call *ensureCall, env *environment, err error) (ex
 		}
 		err = execenv.Error("ensure", errors.Join(err, cleanupErr))
 	}
+	env.mu.Lock()
+	client := env.client
+	env.mu.Unlock()
 	h.mu.Lock()
 	delete(h.pending, call.spec.ID)
 	if err == nil || cleanupErr != nil {
@@ -538,7 +541,7 @@ func (h *Host) completeEnsure(call *ensureCall, env *environment, err error) (ex
 		return nil, err
 	}
 	go env.watch()
-	go env.watchLink(env.client)
+	go env.watchLink(client)
 	return env.public, nil
 }
 

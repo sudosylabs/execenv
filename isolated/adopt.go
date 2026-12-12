@@ -3,6 +3,7 @@ package isolated
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
@@ -102,7 +103,8 @@ func (h *Host) recover(ctx context.Context) (result error) {
 			}
 		}
 	}
-	for _, env := range h.grants {
+	for _, env := range maps.Clone(h.grants) {
+		client := env.client
 		// Start callbacks after the complete recovery succeeds.
 		if env.timer != nil {
 			wall := env.spec.WallTimeout
@@ -116,8 +118,8 @@ func (h *Host) recover(ctx context.Context) (result error) {
 			env.timer.Start(wall, idle)
 		}
 		go env.watch()
-		if env.client != nil {
-			go env.watchLink(env.client)
+		if client != nil {
+			go env.watchLink(client)
 		}
 	}
 	return nil
@@ -137,7 +139,7 @@ func (h *Host) tombstone(s grantState) error {
 	env := &environment{
 		gone:    make(chan struct{}),
 		retired: make(chan struct{}),
-		control: control.Restore(s.Epoch, s.Receipt),
+		control: control.RestoreLost(s.Epoch, s.Receipt),
 		id:      s.Spec.ID,
 		spec:    s.Spec,
 		host:    h,
@@ -149,7 +151,6 @@ func (h *Host) tombstone(s grantState) error {
 	env.procs = procs.New(env.startProcess)
 	env.procs.End(execenv.ErrLost)
 	close(env.gone)
-	_, _ = env.control.Lose(context.Background(), nil, func(execenv.ControlReceipt) error { return nil })
 	h.lost[s.Spec.ID] = env
 	h.lostCount++
 	h.hub.Poke()
@@ -284,7 +285,7 @@ func (e *environment) adoptProcesses(ctx context.Context, client *agent.Client) 
 		if info, err := manager.Process(gp.Spec.Tag); err == nil && info.PID == gp.Info.PID && info.Started.Equal(gp.Info.Started) {
 			continue
 		}
-		b, err := client.Adopt(gp)
+		b, err := client.AdoptContext(ctx, gp)
 		if err != nil {
 			return err
 		}
@@ -292,7 +293,7 @@ func (e *environment) adoptProcesses(ctx context.Context, client *agent.Client) 
 		if saved, ok := deadlines[gp.Spec.Tag]; ok {
 			adopted.Deadlines = &saved
 		}
-		if err := manager.Adopt(adopted, guestProcess{Backend: b, env: e, link: client.Done()}); err != nil {
+		if err := manager.AdoptContext(ctx, adopted, guestProcess{Backend: b, env: e, link: client.Done()}); err != nil {
 			return err
 		}
 	}

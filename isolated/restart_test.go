@@ -515,3 +515,56 @@ func (s silentRecoveryInstance) Connect(ctx context.Context) (net.Conn, error) {
 	}
 	return a, nil
 }
+
+func TestRestartPreservesLossOfTerminalEpoch(t *testing.T) {
+	l := &recordingLauncher{}
+	h := testHost(t, func() error { return nil }, l)
+	spec := execenv.Spec{ID: "gone", Image: "default"}
+	v, err := h.Ensure(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := runningFence(t, v)
+	l.instance(spec.ID).die()
+	waitLost(t, v)
+	h = restart(t, h)
+	old, err := h.LookupEpoch(spec.ID, v.Epoch())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.ControlStatus(t.Context()); !errors.Is(err, execenv.ErrLost) {
+		t.Fatalf("status: %v", err)
+	}
+	if err := old.MakeDirectory(t.Context(), f, "after", false); !errors.Is(err, execenv.ErrLost) {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := h.Ensure(t.Context(), spec); !errors.Is(err, execenv.ErrLost) {
+		t.Fatalf("ensure: %v", err)
+	}
+}
+
+func TestRevokeAtEnsurePublication(t *testing.T) {
+	h := testHost(t, func() error { return nil }, &recordingLauncher{})
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	for range 8 {
+		done := make(chan error, 1)
+		go func() { _, err := h.Ensure(ctx, execenv.Spec{ID: "kept", Image: "default"}); done <- err }()
+		for {
+			grants, err := h.ListGrants(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(grants) > 0 && grants[0].State == execenv.GrantRunning {
+				break
+			}
+			time.Sleep(10 * time.Microsecond)
+		}
+		if err := h.Revoke(ctx, "kept"); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
