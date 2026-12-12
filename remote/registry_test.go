@@ -59,7 +59,7 @@ func TestRegistryForgetsOnlyTheRetiredEpoch(t *testing.T) {
 }
 
 func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
-	for _, name := range []string{"live", "lost", "fenced", "frozen"} {
+	for _, name := range []string{"live", "lost", "fenced", "frozen", "no-lookup"} {
 		lost := name == "lost"
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -67,6 +67,11 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 			host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
 			if err != nil {
 				t.Fatal(err)
+			}
+			var inner execenv.Host = host
+			if name == "no-lookup" {
+				// Expose only the public Host interface, without LookupEpoch.
+				inner = struct{ execenv.Host }{host}
 			}
 			serve := func(address string) (string, func()) {
 				ln, err := net.Listen("tcp", address)
@@ -76,7 +81,7 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 				sc, stop := context.WithCancel(ctx)
 				done := make(chan error, 1)
 				go func() {
-					done <- Serve(sc, ln, host, ServerConfig{Security: SecurityInsecureLocal, Token: []byte("fixture")})
+					done <- Serve(sc, ln, inner, ServerConfig{Security: SecurityInsecureLocal, Token: []byte("fixture")})
 				}()
 				return ln.Addr().String(), sync.OnceFunc(func() { stop(); <-done })
 			}
@@ -124,6 +129,19 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 			}
 			_, stopNext := serve(addr)
 			defer stopNext()
+			if name == "no-lookup" {
+				if err := env.Revoke(ctx); !errors.Is(err, execenv.ErrUnavailable) {
+					t.Fatalf("unresolved scoped revoke: %v, want ErrUnavailable", err)
+				}
+				if got, err := local.Process(ctx, "live"); err != nil || !got.Running {
+					t.Fatalf("original process after failed revoke: %+v %v", got, err)
+				}
+				// Re-establish the authoritative handle on the new server.
+				again, err := client.Ensure(ctx, spec)
+				if err != nil || again.Epoch() != env.Epoch() {
+					t.Fatalf("re-ensure after restart: %v", err)
+				}
+			}
 			if name == "frozen" {
 				execenvtest.CheckClosedGate(t, env, status.Fence, execenv.ErrFrozen)
 				status.Fence.FenceRevision++

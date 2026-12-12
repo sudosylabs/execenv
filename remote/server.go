@@ -246,9 +246,15 @@ func (h *server) env(id execenv.ID, epoch string) (execenv.Env, error) {
 	}
 	h.mu.Lock()
 	env, ok := h.envs[id]
+	receipt, retired := h.receipts[id]
 	h.mu.Unlock()
 	if !ok {
-		return nil, execenv.ErrRevoked
+		// Only a matching terminal receipt proves retirement. A fresh
+		// server has no local handles even when the host still runs them.
+		if retired && receipt.Fence.EnvironmentEpoch == epoch {
+			return nil, execenv.ErrRevoked
+		}
+		return nil, execenv.ErrUnavailable
 	}
 	if env.Epoch() != epoch {
 		return nil, execenv.ErrConflict
