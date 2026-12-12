@@ -235,35 +235,36 @@ func (e *remoteEnv) AttachProcess(ctx context.Context, tag string, from map[exec
 	if err := e.alive(); err != nil {
 		return nil, err
 	}
+	// Bind both response headers and the initial acknowledgement to the
+	// caller's deadline. A successful attachment then lives on the client.
+	openCtx, finish := e.client.call(ctx)
+	defer finish()
 	sctx, cancel := context.WithCancel(e.client.ctx)
+	stop := context.AfterFunc(openCtx, cancel)
 	stream, err := e.client.procs.AttachProcess(sctx, connect.NewRequest(&execenvv1.AttachProcessRequest{GrantId: string(e.id), Epoch: e.epoch, Tag: tag, From: wire.OffsetsTo(from)}))
-	if err != nil {
-		cancel()
-		return nil, wire.HostError("attach", err)
-	}
-	// The host attaches, or refuses, before AttachProcess returns.
-	attached := make(chan error, 1)
-	go func() {
+	if err == nil {
 		if !stream.Receive() {
-			attached <- wire.HostError("attach", stream.Err())
-			return
+			err = stream.Err()
+			if err == nil {
+				err = execenv.ErrUnavailable
+			}
+		} else if stream.Msg().GetKind() != execenvv1.OutputKind_OUTPUT_KIND_ATTACHED {
+			err = execenv.ErrUnavailable
 		}
-		if stream.Msg().GetKind() != execenvv1.OutputKind_OUTPUT_KIND_ATTACHED {
-			attached <- execenv.Error("attach", execenv.ErrUnavailable)
-			return
-		}
-		attached <- nil
-	}()
-	select {
-	case err = <-attached:
-	case <-ctx.Done():
-		cancel()
-		<-attached
-		err = ctx.Err()
+	}
+	stop()
+	if openCtx.Err() != nil {
+		err = openCtx.Err()
 	}
 	if err != nil {
 		cancel()
-		return nil, err
+		if stream != nil {
+			_ = stream.Close()
+		}
+		if errors.Is(err, execenv.ErrUnavailable) || openCtx.Err() != nil {
+			return nil, err
+		}
+		return nil, wire.HostError("attach", err)
 	}
 	a := &remoteAttachment{env: e, stream: stream, ctx: sctx, cancel: cancel, events: make(chan attachEvent, 1)}
 	e.mu.Lock()
