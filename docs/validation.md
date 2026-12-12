@@ -38,6 +38,16 @@ remain until epoch retirement. Compare late samples across successive runs
 with the same tree size, and separate per-cycle history growth from
 workspace size, cache variation and transient allocations.
 
+## Linux identity checks
+
+Hardware acceptance should use a filesystem with generation-bearing
+file handles for the guest workspace. The Linux development fallback
+requires a birth timestamp and matches it with the device and inode.
+Its ability to distinguish immediate reuse depends on filesystem clock
+precision. A missing birth timestamp and unavailable handles prevent a
+reliable capture. An unlink concurrent with a scan instead requests a
+fresh pass.
+
 ## Dedicated Linux acceptance
 
 Run reviewed code as root on a disposable, otherwise idle Linux host with

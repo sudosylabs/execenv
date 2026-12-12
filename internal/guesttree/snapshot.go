@@ -311,10 +311,10 @@ func (c *capturer) entry(name string) error {
 		return execenv.ErrLagged
 	}
 	key, err := physicalIdentity(filepath.Join(c.home, filepath.FromSlash(name)), info)
-	if err != nil {
-		// A node it cannot name is unsupported (a hard link) unless it is
-		// simply gone.
-		if _, lerr := c.root.Lstat(name); !errors.Is(lerr, fs.ErrNotExist) {
+	if err != nil && !gone(err) {
+		// Preserve a disappearance seen by the identity probe even if
+		// another file has already appeared at this path.
+		if _, lerr := c.root.Lstat(name); !gone(lerr) {
 			return execenv.ErrLagged
 		}
 	}
