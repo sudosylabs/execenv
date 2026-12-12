@@ -34,6 +34,8 @@ permissions:
 jobs:
   bake:
     runs-on: ${{ inputs.runner }}
+    outputs:
+      disk_bytes: ${{ steps.disk.outputs.bytes }}
     env:
       CATALOG_ID: ${{ inputs.id }}
       SOURCE: ${{ inputs.source }}
@@ -68,6 +70,7 @@ jobs:
           scripts/production-kernel bake-out
           scripts/install-syft
       - name: Resolve immutable image and bake
+        id: disk
         run: |
           args=(--id "$CATALOG_ID" --kernel bake-out/vmlinux --out result --agent ./execenv)
           if [ -n "$SOURCE" ]; then
@@ -85,6 +88,10 @@ jobs:
           scripts/bake "${args[@]}"
           mv result/rootfs.ext4 "art/rootfs-$CATALOG_ID.ext4"
           mv result/vmlinux "art/vmlinux-$CATALOG_ID"
+          if [ "$KERNEL_MODE" = pin ]; then
+            scripts/release-evidence seal art --id "$CATALOG_ID"
+            echo "bytes=$(stat -c %s "art/rootfs-$CATALOG_ID.ext4")" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: disk-${{ inputs.id }}
@@ -102,6 +109,10 @@ jobs:
         with:
           name: ${{ inputs.agent_artifact }}
           path: tools
+      - name: Check hardware runner capacity before downloading the disk
+        env:
+          DISK_BYTES: ${{ needs.bake.outputs.disk_bytes }}
+        run: python3 tools/release-evidence capacity . --disk-bytes "$DISK_BYTES"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: disk-${{ inputs.id }}
@@ -110,5 +121,12 @@ jobs:
         env:
           CATALOG_ID: ${{ inputs.id }}
         run: |
+          python3 tools/release-evidence verify-disk disk --id "$CATALOG_ID"
           chmod +x tools/catalog-acceptance
           sudo -n -- ./tools/catalog-acceptance "$CATALOG_ID" "disk/vmlinux-$CATALOG_ID" "disk/rootfs-$CATALOG_ID.ext4"
+          python3 tools/release-evidence accepted disk --id "$CATALOG_ID"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: accepted-${{ inputs.id }}
+          path: disk/*.acceptance.json
+          if-no-files-found: error

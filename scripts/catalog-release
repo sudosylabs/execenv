@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
-from shutil import copyfile
+from shutil import copyfile, disk_usage
 import sys
 import tempfile
 
@@ -37,6 +37,19 @@ def write_atomic(path, data):
 def check_asset(path, limit):
     if path.stat().st_size >= limit:
         raise ValueError(f"{path.name} reaches the {limit}-byte asset limit")
+
+
+def check_space(out, disks, limit):
+    # Check all copies and multipart outputs together, before writing any.
+    required = 0
+    for path in disks:
+        size = path.stat().st_size
+        if size >= limit or path.resolve() != (out / path.name).resolve():
+            required += size
+    free = disk_usage(out).free
+    if free < required:
+        raise ValueError(f"insufficient free disk space for release assets: "
+                         f"need {required} bytes, have {free}. Choose a larger Linux runner.")
 
 
 def image_entry(out, image, kernel, rootfs, limit):
@@ -86,7 +99,7 @@ def image_entry(out, image, kernel, rootfs, limit):
 def publish_index(out, doc, sums):
     # Distribution evidence is covered by the same authenticated manifest.
     for pattern in ("*.spdx.json", "*.provenance.json", "*.notices.tar.gz",
-                    "*.review.json", "kernel.config", "LICENSE", "NOTICE"):
+                    "*.review.json", "*.acceptance.json", "kernel.config", "LICENSE", "NOTICE"):
         for path in sorted(out.glob(pattern)):
             check_asset(path, ASSET_LIMIT)
             sha = digest(path)
@@ -107,7 +120,9 @@ def assemble(out, limit):
             check_asset(path, limit)
             sums[path.name] = digest(path)
     doc = {"kernel": kernel.name, "images": []}
-    for path in sorted(out.glob("rootfs-*.ext4")):
+    disks = sorted(out.glob("rootfs-*.ext4"))
+    check_space(out, disks, limit)
+    for path in disks:
         image = path.name.removeprefix("rootfs-").removesuffix(".ext4")
         entry, checksums = image_entry(out, image, kernel, path, limit)
         doc["images"].append(entry)
@@ -129,6 +144,7 @@ def pin(out, image, kernel, rootfs, limit):
         if existing["hash"] != digest(kernel, rootfs):
             raise ValueError(f"id {image} hash would change; refusing")
         return
+    check_space(out, [rootfs], limit)
     entry, checksums = image_entry(out, image, kernel, rootfs, limit)
     for name, sha in checksums.items():
         if name in sums and sums[name] != sha:

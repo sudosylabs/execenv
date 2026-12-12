@@ -106,6 +106,12 @@ if [ -n "$DOCKERFILE" ]; then
 	rm "$STAGING/image-id"
 fi
 
+here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+if [ -n "$EVIDENCE_DIR" ]; then
+	image_bytes=$("$CLI" image inspect --format '{{.Size}}' "$REF")
+	"$here/release-evidence" capacity "$OUT" --image-bytes "$image_bytes"
+fi
+
 CONTAINER=$("$CLI" create --platform linux/amd64 "$REF")
 "$CLI" export "$CONTAINER" -o "$OUT/root.tar"
 "$CLI" rm "$CONTAINER" >/dev/null
@@ -119,7 +125,6 @@ rm -f "$OUT/root.tar"
 mkdir -p "$STAGING/usr/local/bin" "$STAGING/usr/local/libexec" "$STAGING/workspace" "$STAGING/run"
 cp "$AGENT" "$STAGING/usr/local/bin/execenv"
 chmod 755 "$STAGING/usr/local/bin/execenv"
-here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 cp "$here/guest.sh" "$STAGING/usr/local/libexec/execenv-guest"
 chmod 755 "$STAGING/usr/local/libexec/execenv-guest"
 
@@ -154,6 +159,9 @@ fi
 
 ROOTFS=$OUT/$ROOTFS_NAME
 KERNEL_OUT=$OUT/$KERNEL_NAME
+if [ -n "$EVIDENCE_DIR" ]; then
+	"$here/release-evidence" capacity "$OUT" --disk-bytes "$SIZE"
+fi
 dd if=/dev/zero of="$ROOTFS" bs=1 count=0 seek="$SIZE" 2>/dev/null
 mkfs.ext4 -q -F -d "$STAGING" "$ROOTFS"
 cp "$KERNEL" "$KERNEL_OUT"

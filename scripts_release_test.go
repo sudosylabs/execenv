@@ -85,6 +85,111 @@ func TestReleaseCapturesDistributionEvidenceWithoutLoggingDigests(t *testing.T) 
 	}
 }
 
+func TestReleaseSignsOnlyTheAcceptedDisk(t *testing.T) {
+	for _, limit := range []int{32, 1024} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			dir := t.TempDir()
+			commit := strings.Repeat("a", 40)
+			disk := strings.Repeat("abc", 32)
+			const name = "rootfs-default.ext4"
+			for _, kernel := range []string{"vmlinux-default", "vmlinux"} {
+				releaseFixture(t, dir, kernel, "kernel")
+			}
+			releaseFixture(t, dir, "execenv", "agent")
+			releaseFixture(t, dir, "index.json", `{"kernel":"vmlinux","images":[]}`)
+			releaseFixture(t, dir, name, disk)
+			releaseFixture(t, dir, "default.provenance.json", fmt.Sprintf(
+				`{"image":"default","commit":"%s","kernel_sha256":"%s","agent_sha256":"%s"}`,
+				commit, releaseHash("kernel"), releaseHash("agent")))
+			check := func(task string, success bool) {
+				t.Helper()
+				args := []string{task, dir, "--id", "default", "--default"}
+				cmd := exec.Command("scripts/release-evidence", args...)
+				cmd.Env = append(os.Environ(), "GITHUB_SHA="+commit)
+				out, err := cmd.CombinedOutput()
+				if (err == nil) != success || regexp.MustCompile("[a-f0-9]{64}").Match(out) {
+					t.Fatalf("%s: %v, want success %t", task, err, success)
+				}
+			}
+			check("seal", true)
+			check("verify-disk", true)
+			check("capacity", false) // no acceptance receipt yet
+			releaseFixture(t, dir, name, strings.ToUpper(disk))
+			check("verify-disk", false)
+			check("accepted", false)
+			releaseFixture(t, dir, name, disk)
+			releaseFixture(t, dir, "vmlinux-default", "wrong")
+			check("accepted", false)
+			releaseFixture(t, dir, "vmlinux-default", "kernel")
+			check("accepted", true)
+			cmd := exec.Command("scripts/pin-image", "--dir", dir, "--id", "default",
+				"--kernel", filepath.Join(dir, "vmlinux"), "--rootfs", filepath.Join(dir, name))
+			cmd.Env = append(os.Environ(), fmt.Sprintf("EXECENV_RELEASE_ASSET_LIMIT=%d", limit))
+			if err := cmd.Run(); err != nil {
+				t.Fatal(err)
+			}
+			sums, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+			if err != nil || !strings.Contains(string(sums), "default.acceptance.json") {
+				t.Fatalf("unsigned hardware record: %v", err)
+			}
+			check("verify-assets", true)
+			releaseFixture(t, dir, "execenv", "wrong")
+			check("verify-assets", false)
+			releaseFixture(t, dir, "execenv", "agent")
+			asset := name
+			if limit < len(disk) {
+				// Verification must use the actual published parts, ignoring
+				// the unshipped input file even when it is still on disk.
+				releaseFixture(t, dir, name, "unused")
+				check("verify-assets", true)
+				asset = "rootfs-default." + releaseHash("kernel"+disk) + ".part-00001"
+			}
+			saved, err := os.ReadFile(filepath.Join(dir, asset))
+			if err != nil {
+				t.Fatal(err)
+			}
+			releaseFixture(t, dir, asset, strings.Repeat("x", len(saved)))
+			check("verify-assets", false)
+			releaseFixture(t, dir, asset, string(saved))
+			releaseFixture(t, dir, "default.acceptance.json", "{}")
+			check("verify-assets", false)
+		})
+	}
+}
+
+func TestReleaseStoragePreflight(t *testing.T) {
+	dir := t.TempDir()
+	// Simulate runner capacity without constructing a large file or relying
+	// on the developer's remaining free space.
+	const harness = `import runpy, sys, shutil, types
+free = int(sys.argv[1])
+shutil.disk_usage = lambda _: types.SimpleNamespace(free=free)
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")`
+	run := func(free int64, want bool, args ...string) {
+		t.Helper()
+		cmd := exec.Command("python3", append([]string{"-c", harness, fmt.Sprint(free)}, args...)...)
+		cmd.Env = append(os.Environ(), "EXECENV_RELEASE_ASSET_LIMIT=32")
+		output, err := cmd.CombinedOutput()
+		if (err == nil) != want || (!want && !strings.Contains(string(output), "larger Linux runner")) {
+			t.Fatalf("capacity check: %v, want success %t", err, want)
+		}
+	}
+	releaseFixture(t, dir, "default.acceptance.json", `{"image":"default","rootfs_bytes":2147483648}`)
+	run(4<<30, false, "scripts/release-evidence", "capacity", dir, "--default")
+	run(5<<30, true, "scripts/release-evidence", "capacity", dir, "--default")
+	run(3<<30, false, "scripts/release-evidence", "capacity", dir, "--image-bytes", "1073741824")
+	run(4<<30, true, "scripts/release-evidence", "capacity", dir, "--image-bytes", "1073741824")
+	releaseFixture(t, dir, "vmlinux", "kernel")
+	releaseFixture(t, dir, "rootfs-go.ext4", strings.Repeat("x", 100))
+	releaseFixture(t, dir, "rootfs-java.ext4", strings.Repeat("y", 100))
+	run(199, false, "scripts/catalog-release", "assemble", dir)
+	if parts, err := filepath.Glob(filepath.Join(dir, "*.part-*")); err != nil || len(parts) != 0 {
+		t.Fatal("started splitting before checking aggregate storage")
+	}
+	run(200, true, "scripts/catalog-release", "assemble", dir)
+}
+
 func TestReviewedSourcesBoundToCommitComponentsAndArchive(t *testing.T) {
 	dir := t.TempDir()
 	releaseFixture(t, dir, "curl", "#!/bin/sh\nprintf sources\n")

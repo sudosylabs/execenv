@@ -21,8 +21,8 @@ dummy kernel. It cannot satisfy production acceptance.
    either download, digest check or required built-in option fails.
 2. Provide an ephemeral, dedicated Linux x86-64 runner labelled
    `execenv-acceptance` in the protected `catalog-acceptance` environment.
-   It needs working virtualization, the host runtime and supervisor, the ext4
-   formatter and permission to run the acceptance executable through
+   It needs working virtualization, Python 3, the host runtime and supervisor,
+   the ext4 formatter and permission to run the acceptance executable through
    noninteractive sudo. Give each runner an isolated machine and destroy it
    after its job, including on failure. Restrict its runner group to the
    approved workflows. Never run pull-request code there.
@@ -33,6 +33,23 @@ dummy kernel. It cannot satisfy production acceptance.
    a durable, publicly retrievable HTTPS location without credentials or
    query parameters. The workflow downloads it and checks the reviewed
    digest before signing.
+
+## Runner storage
+
+The tag workflow uses Ubuntu 24.04 for assembly and publication by default.
+Set repository variable `RELEASE_RUNNER` to a trusted larger Linux x86-64
+runner label if needed. The optional universal image requires an explicit
+large Linux x86-64 runner label when dispatched. Use a disposable runner
+with Docker and the same build tools as the other image jobs.
+
+After pulling the source, budget three times its uncompressed size for
+the exported tree and filesystem, plus at least 1 GiB for metadata and tools.
+The bake checks again after extracting the tree. Hardware acceptance needs
+space for the logical disk and a separate working area for the test grant.
+Assembly checks free space before downloading disks. It counts every logical
+byte even when the baked file is sparse, adds another copy for disks at or
+above the 2 GiB split threshold, and reserves 1 GiB for other assets.
+The packager checks remaining space again before writing any parts.
 
 Example records use placeholders that fail validation until replaced.
 
@@ -66,11 +83,17 @@ requires its own review covering `default`. Launch it from the same release tag
 and use that tag for the workflow input. It verifies the original signed
 manifest and reuses the authenticated guest binary and kernel.
 
-The hardware job boots each exact disk as an isolated grant. It checks the
+The hardware job checks the kernel and filesystem digests before booting
+each disk as an isolated grant. It checks the
 workload identity, writable scratch, workspace, toolchain discovery and
 expected output. It runs Python and Node interpreters, compiles and runs Go
 and Java, checks the default image with Python and checks the small fixture
-with its shell. Missing hardware or probes block publication.
+with its shell. After a successful probe it rechecks the disk and records its
+logical size, digest, commit and provenance digest in `<image>.acceptance.json`.
+Before signing, the workflow streams the actual release files in catalog order
+and checks both the disk digest against that record and the combined kernel
+and disk digest against the catalog. The manifest covers the acceptance
+record and provenance. Missing hardware, probes or evidence block publication.
 
 Inventory and notice collection are aids to the responsible reviewer. Compare
 the resulting package versions against the source archive, including the
