@@ -50,6 +50,8 @@ type Journal struct {
 	walked   time.Time
 	// unsettled is set when the last capture met changes still under way.
 	unsettled bool
+	// afterDisk is an optional failure point after each disk mutation.
+	afterDisk func(tree.Mutation) error
 	// gc serializes the expiry callback with changes to upload ownership,
 	// including the full disk transaction that consumes an upload.
 	gc     sync.Mutex
@@ -245,13 +247,10 @@ func (j *Journal) Initialize(ctx context.Context, request execenv.ProjectionInit
 				return &execenv.MissingContentError{Paths: missing}
 			}
 			touched = true
-			if err := reconcileHome(j.store, j.home, current, next); err != nil {
-				return err
-			}
-			return j.ownTree(nil)
+			return j.commitHome(reconcile(current, next), nil)
 		})
 		if resultErr != nil {
-			if touched {
+			if touched && !errors.Is(resultErr, execenv.ErrQuota) {
 				return resultErr
 			}
 			return nil
@@ -312,7 +311,11 @@ func (j *Journal) Apply(ctx context.Context, request execenv.ProjectionApply) (e
 				return nil
 			}
 			touched = true
-			if err := applyHome(j.store, j.home, disk); err != nil {
+			roots := make([]string, 0, len(disk.Mutations))
+			for _, m := range disk.Mutations {
+				roots = append(roots, m.Path)
+			}
+			if err := j.commitHome(disk, roots); err != nil {
 				return err
 			}
 			j.log.Discard(discards)
@@ -323,14 +326,10 @@ func (j *Journal) Apply(ctx context.Context, request execenv.ProjectionApply) (e
 				}
 				plan.Discard(sequences)
 			}
-			roots := make([]string, 0, len(disk.Mutations))
-			for _, m := range disk.Mutations {
-				roots = append(roots, m.Path)
-			}
-			return j.ownTree(roots)
+			return nil
 		})
 		if resultErr != nil {
-			if touched {
+			if touched && !errors.Is(resultErr, execenv.ErrQuota) {
 				return resultErr
 			}
 			return nil
@@ -604,7 +603,7 @@ func readIgnoreFile(home, name string) ([]byte, bool) {
 // ownTree hands projected paths to the guest user. roots nil means the whole
 // workspace (initialization); otherwise only the subtrees this commit wrote,
 // so ignored guest trees elsewhere are never walked.
-func (j *Journal) ownTree(roots []string) error {
+func (j *Journal) ownTree(roots []string, tx *transaction) error {
 	if j.own == nil {
 		return nil
 	}
@@ -613,6 +612,11 @@ func (j *Journal) ownTree(roots []string) error {
 			if err != nil {
 				return err
 			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			tx.undos = append(tx.undos, func() error { return restoreOwnership(name, info) })
 			return j.own(name)
 		})
 	}
