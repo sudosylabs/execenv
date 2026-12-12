@@ -47,9 +47,9 @@ go get github.com/sudosylabs/execenv@v1.2.3
 
 Client and host need not share a release. The wire is the protobuf schema in
 [`proto/execenv/v1`](proto/execenv/v1), spoken with Connect over HTTP/2, so
-callers in other languages can generate a client from it. When it connects,
-a client names the features it needs; a host that lacks one is refused at
-once with `ErrFeature`, before any grant is occupied. The host separately
+callers in other languages can generate a client from it. Both ends require
+[protocol 5](docs/protocol.md), including `ReleaseProcess`. A version
+mismatch returns `ErrFeature` before any grant is occupied. The host separately
 verifies the guest helper and its native journal before admitting an
 environment.
 
@@ -108,10 +108,6 @@ func run(ctx context.Context, host execenv.Host) {
 Every method below takes that `host`. Swap `memory.New` for `remote.New`
 when you have a real host; the rest of the code does not change.
 
-Close the development host after use. This retires its grants, releases
-timers and removes its automatic storage. When you supply `WorkDir`, the
-directory and its stored seeds remain yours.
-
 ### Connect to a running host
 
 ```go
@@ -149,10 +145,8 @@ func Dial() (execenv.Host, error) {
 ```
 
 `remote.New` dials, sends the token as a bearer credential, and checks that
-the wire protocol version matches and that the host offers the required
-features. See [protocol semantics](docs/protocol.md) for retry, timeout and
-compatibility rules. Release and build stamps are for diagnostics. A verified client
-certificate may replace the token when the host enables mutual TLS. Keep one
+the host speaks protocol 5. Release and build stamps are for diagnostics.
+A verified client certificate may replace the token when the host enables mutual TLS. Keep one
 client per host for the life of the process: it holds two HTTP/2
 connections, one for control, processes and logs, one for file content, so
 a large upload never delays a keystroke. `Timeout` bounds dialing and the
@@ -311,10 +305,8 @@ the host never recovers an old epoch without its highest fence.
 
 Grants outlive the daemon. Each grant's machine runs on its own, and the
 daemon records each grant's spec, epoch, control receipt and machine in a
-state file it replaces atomically. A restarted daemon adopts a compatible
-machine with confirmed state, preserving its epoch, fence and processes. If a restore could have advanced
-the workspace disk before confirmation, recovery reports the grant lost.
-Replaying the older saved memory could undo work on the newer disk. Each
+state file it replaces atomically. A restarted daemon adopts every grant
+whose machine still runs: same epoch, same fence, same processes. Each
 process's output resumes from the offsets you held, and the process log
 and observations you had not acknowledged are still there. A grant frozen
 when the daemon went away is still frozen; it thaws under its next fence.
@@ -348,16 +340,15 @@ a `running` request before the first projection call.
 
 Control accepts `running`, `frozen`, and `revoked`. `frozen` blocks new I/O and
 preserves the existing processes, their output and the tree; a later `running`
-continues the same processes. The isolated host pauses the virtual CPUs before
-stopping the monitor threads. During a save it continues only the monitor
-while the virtual CPUs remain paused. Agent I/O
+continues the same processes. The isolated host acknowledges `frozen` only after every monitor
+thread is confirmed stopped; a sent signal alone is insufficient. Agent I/O
 gating is separate from host execution suspension. A failed thaw keeps the local
 gate closed and pauses the instance again. Any error requires reconciliation; it
 is never evidence that the requested state was reached.
 
 Revocation is terminal even if destruction initially fails. Failed destruction
 keeps the grant's resources reserved until a successful retry. Administrative
-`Host.Revoke(id)` destroys the current grant; `Env.Revoke` targets only the
+`Host.Revoke(id)` targets the ID, including pending Ensure. `Env.Revoke` targets only the
 captured epoch and cannot destroy a replacement. Process reads bind the
 captured epoch; starts, input, resize and signals carry the fence.
 
@@ -727,10 +718,8 @@ containers are not that certification.
 `ObserveProcesses` is an ordered log of every program the environment's
 workload starts and how each process ends. The guest helper records it from
 the guest kernel, outside the workload, so the workload cannot see, alter or
-suppress an event already recorded. The helper keeps a bounded log in
-the guest and serves pages on demand. The log survives a host reconnect
-while the guest survives. Copy events you need before acknowledging them.
-Loss of the guest can also lose events you have not copied.
+suppress an event already recorded. Each event leaves the guest as soon as it
+is taken; the host keeps it until you acknowledge it.
 
 ```go
 page, err := env.ObserveProcesses(ctx, fence, acknowledged, execenv.MaxProcessPage)
@@ -777,9 +766,6 @@ acknowledged = page.Next
   next sequence once acknowledgement frees space. If the guest kernel's own
   event buffer overflows, the loss is reported the same way, counted as 1
   because the kernel does not say how many.
-- If the recorder stops, the helper refuses new starts. You can still
-  page and acknowledge the retained prefix. At its end, reads return
-  `ErrUnavailable`. A new connection also requires a working recorder.
 - A cursor before the acknowledged prefix is `ErrLagged`; acknowledging or
   asking past the events produced is `ErrInvalid`.
 
@@ -863,30 +849,16 @@ err = env.CloseInput(ctx, fence, "test") // a command started with Stdin
   its end is `ErrInvalid`.
 - A command's input is closed at once unless `Stdin` is set.
 - `Process` and `ListProcesses` describe processes, running or exited.
-  An exited process retains its output until explicit release or tag reuse.
-  Starting a tag that is still running is `ErrConflict`. A 33rd
+  An exited process's output stays readable until its tag is started
+  again. Starting a tag that is still running is `ErrConflict`; a 33rd
   running process is `ErrBusy`.
 - Signals are `INT`, `TERM`, `KILL`, `HUP` and `QUIT`, sent to the
   process's whole session.
-- Freeze refuses new I/O, including new readers and attachments, with
-  `ErrFrozen`. It keeps the processes and their retained output.
+- Freeze refuses input and starts (`ErrFrozen`) and keeps every process.
   Revoke ends them (`ErrRevoked`); a lost grant ends them with `ErrLost`.
 - Over a remote connection each attachment has its own 256 KiB flow
   control window: a stalled reader holds back only its own output, never
   calls or other attachments.
-
-Use the optional `execenv.ProcessReleaser` to free completed process history
-in a long-running grant. Supply the original tag, PID and exact start time
-from `ProcessInfo`. Close attachments first. An active process, a pending
-output drain or a remaining reader returns `ErrBusy`. An absent tag is
-already released. A replacement returns `ErrConflict`, and an older peer
-can return `ErrFeature`.
-
-```go
-if release, ok := env.(execenv.ProcessReleaser); ok {
-	err = release.ReleaseProcess(ctx, fence, info)
-}
-```
 
 Zero Cols or Rows means 80×24.
 
@@ -1013,10 +985,9 @@ hw, err := host.WatchHost(ctx) // every grant and the capacity, then changes
 
 `GrantInfo` carries the grant's epoch, image, network, resources, labels,
 state, the fence revision of the control that put it there, and when it
-started. Watches coalesce changes within an epoch. A terminal event carries
-the revision that ended it, even when the ID is reused immediately.
-A host watch with more than 4,096 pending epochs returns `ErrLagged`.
-Open a fresh watch to rebuild the current snapshot. An unknown grant is `ErrNotFound`.
+started. A watch holds at most the latest state of each grant it has not
+read yet: a burst of changes arrives as the last of them, so a slow reader
+costs the host nothing more. An unknown grant is `ErrNotFound`.
 
 ### Network
 
@@ -1046,15 +1017,15 @@ Match with `errors.Is`. Wrappers preserve the sentinel.
 | `ErrDraining` | host is draining; it serves held grants only |
 | `ErrConflict` | live grant mismatch, stale fence, or unobserved guest change |
 | `ErrUnavailable` | host unusable, or it refused the client's credentials |
-| `ErrFeature` | the host does not offer a feature this client needs |
+| `ErrFeature` | the remote protocol versions differ |
 | `ErrFrozen` | I/O while frozen |
 | `ErrRevoked` | grant is gone |
 | `ErrLost` | grant's environment ended without a revoke; Revoke, then Ensure again |
 | `ErrRefused` | the loopback port refused the connection |
-| `ErrBusy` | a retained resource limit, active reader or concurrent publication prevents this operation |
+| `ErrBusy` | the grant reached its process or port connection cap |
 | `ErrClosed` | attachment or content reader closed, or input to a process that exited (not revoke) |
 | `ErrNotFound` | path missing from the projection, or no process has that tag |
-| `ErrLagged` | a watch exceeded its backlog, observations were lost or a process log position was already acknowledged |
+| `ErrLagged` | observations no longer retained, or a process log position already acknowledged |
 | `ErrStale` | an observed file changed after it was observed; read its later event |
 | `ErrTooLarge` | metadata over its bound, or too many content handles |
 | `ErrQuota` | the grant's workspace disk is full; the call changed nothing |
@@ -1086,11 +1057,6 @@ Do not log tokens, tree bodies, process input and output, or port traffic.
 | Path segments | 64 |
 | One segment | 255 bytes |
 | Running processes per grant | 32 |
-| Live and retained process instances | 64, including old instances with readers |
-| Aggregate output reservation | 256 MiB, at least 2 MiB per stream for recovery |
-| Process metadata | 128 KiB per command and 2 MiB per grant |
-| Terminal size | 512 per axis, 32,768 cells per terminal |
-| Retained screen reservation | 1,048,576 cells, 32,768 per terminal |
 | Open port connections per grant | 64 |
 | Output history per stream | 1 MiB by default, 4 MiB at most |
 | Process tag | 1–64 characters `[A-Za-z0-9._-:]` |
@@ -1158,14 +1124,7 @@ gives in all and what a grant gets by default:
 | `grant_defaults` | 1000 millis, 512 MiB, 2 GiB | a grant's size where its Spec leaves one unset |
 | `grant_max` | the capacity | the most one grant may ask for |
 | `mkfs` | `mkfs.ext4` on `PATH` | formatter for workspace disks |
-| `catalog_bytes` | 64 GiB | logical catalog storage, including staging and retained generations |
-| `snapshot_bytes` | 16 GiB | retained and staged snapshots and templates |
 | `jail_uid_base` | 2000000000 | first of 65536 host uids reserved for jailed microVM monitors |
-
-The isolated adapter accepts whole MiB of memory and at most 32,000 CPU
-millis per grant. `Ready` reports the effective maximum. See
-[snapshot storage](docs/snapshot-storage.md) for suspension headroom and
-address reservations.
 
 A grant's machine gets enough virtual CPUs for its `cpu_millis`; its cgroup
 throttles it to exactly that, with no swap. Its memory is held at its
@@ -1244,9 +1203,6 @@ and suspended grants needs `CONFIG_VMGENID`. CI checks a guest kernel's
 ### Install the operator tool
 
 Download `execenvctl` from the **same tag** your application pinned.
-Verify its release evidence before running the installer. These commands
-apply to a fresh host. For an existing installation, use a standalone
-copy of the new manager as described under [Upgrade](#upgrade).
 
 ```sh
 curl -fsSL -o execenvctl \
@@ -1257,10 +1213,7 @@ execenvctl --version
 ```
 
 You should see `version=1.2.3` and `tag=v1.2.3`. Do not use a moving
-`latest` URL. See [host operations](docs/operations.md) for independent
-release verification. Supply the verified digest of `SHA256SUMS` via
-`--manifest-sha256` or `EXECENV_MANIFEST_SHA256` to authenticate the
-downloaded manifest and catalog index.
+`latest` URL.
 
 ### Bootstrap
 
@@ -1282,22 +1235,20 @@ Defaults:
 | `--device` | `/dev/kvm` |
 | `--mkfs` | `mkfs.ext4` on `PATH` |
 
-Bootstrap performs the following checks and installation steps.
+What bootstrap does, in order:
 
-1. Check the isolation device and cgroup support. Failure stops the
-   installation before it writes to the filesystem.
-2. Resolve the configured formatter. A broken explicit path fails even
-   if another `mkfs.ext4` is available on `PATH`. This check precedes
-   directory and lock creation.
-3. Create the bin, state and configuration directories.
-4. Verify an existing runtime and supervisor pair or download the pinned
+1. Opens the isolation device. If that fails, it stops and writes
+   nothing. The error says the device is missing or not usable, and that
+   there is no container fallback.
+2. Finds `mkfs.ext4`, or stops and writes nothing.
+3. Creates the bin, state, and config directories.
+4. Installs `execenvctl` and the `execenv` daemon (from this tag, or
+   `--execenv` for an air-gapped file) as a managed generation.
+5. Verifies an existing runtime and supervisor pair or downloads the pinned
    Firecracker and jailer. A managed pair is staged together and verified
-   against the embedded release digests.
-5. Install the daemon from this tag or a local `--execenv` file.
-6. Write Host configuration and TLS files.
-7. Write `execenv.service`. With systemd, enable and start it unless
-   `--no-start` was supplied. Wait for a newly started daemon to
-   acknowledge initialization through its operator socket.
+   against the upstream release digest before the configuration selects it.
+6. Writes Host configuration and TLS files (see below).
+7. Writes `execenv.service` and enables it (unless `--no-start`).
 
 The catalog is still empty. The host cannot occupy grants until you
 install at least one Image.
@@ -1305,14 +1256,11 @@ install at least one Image.
 ```sh
 sudo execenvctl status
 # device=ok
-# cgroup_v2=ok
 # mkfs=ok
-# runtime=executable
-# supervisor=executable
 # unit=active
 # drain=serving
 # grants=0
-# installed=none
+# installed=
 # release=v1.2.3
 ```
 
@@ -1328,11 +1276,9 @@ matching runtime and supervisor pair. For a release mirror, pass
 `--release-url` or set `EXECENV_RELEASE_URL`. Reserve `--insecure` for
 loopback labs.
 
-A rerun retains omitted listen address, device, formatter, work directory,
-operator socket and capacity. It preserves the token, client CA, TLS
-files and certificate-only authentication. Restore missing TLS files
-before rerunning. Moving an existing state directory requires a drained
-offline migration. See [host operations](docs/operations.md).
+Re-running bootstrap preserves the existing token, client CA and TLS files.
+A host configured to require client certificates keeps that mode.
+Install catalog disks with `execenvctl install`.
 
 ### Certificates and the token
 
@@ -1421,11 +1367,6 @@ sudo execenvctl remove python   # does not touch the token
 
 Until an id is installed, `Ensure` of that id is `ErrUnknownImage`.
 
-The manager publishes verified files with mode `0644` even with a
-restrictive creation mask. It retains images needed by saved grants,
-templates or rollback. Run `sudo execenvctl gc` to reclaim unused managed
-generations after references expire. See the [storage policy](docs/operations.md#storage).
-
 ### Drain the host
 
 `install` and `remove` restart a running daemon, which can adopt compatible
@@ -1451,17 +1392,16 @@ at once. To cancel a drain without restarting:
 sudo execenvctl undrain
 ```
 
-On catalog changes, `--force` can destroy live grants on the in-memory
-adapter. Release changes always require an empty host. An unresponsive
-running daemon blocks maintenance.
+A daemon whose grants would not survive a restart (the in-memory adapter)
+is not restarted while it holds any. On `install` and `remove`, `--force`
+allows a restart that destroys them. Upgrade always requires an empty host.
+A running unit whose daemon does not answer is refused too, since then
+nothing can say what it holds.
 
 execenvctl reaches the daemon on a Unix socket, `operator_socket` in Host
 configuration (bootstrap writes `/var/lib/execenv/operator.sock`, mode
-`0600`). It carries local admission requests, grant counts, image IDs and
-startup acknowledgements. Network grant callers cannot control it.
-Maintenance owns admission through activation. A managed update preserves
-an earlier manual drain. A standalone restart outside maintenance starts
-serving again.
+`0600`). It also coordinates maintenance and startup acknowledgement.
+A managed restart preserves a manual drain until `execenvctl undrain`.
 
 ### Give the application what it needs
 
@@ -1475,41 +1415,33 @@ entirely the application’s job.
 
 ### Upgrade
 
-Keep a verified copy of the target manager outside the installed binary
-directory. For the first upgrade of a flat installation, drain and stop
-the old service, upgrade offline, then start it and verify readiness.
-Follow the [migration and recovery procedure](docs/operations.md).
-
-On subsequent upgrades of an active managed host, use the standalone
-manager. Run each step after the previous one succeeds.
+Upgrade requires the managed layout created by bootstrap. Keep the
+verified manager for the target tag outside the installation directory.
+Run each command after the previous one succeeds.
 
 ```sh
-sudo ./execenvctl drain
+sudo ./execenvctl drain --timeout 30m
 sudo ./execenvctl upgrade
 sudo ./execenvctl status
 sudo ./execenvctl undrain
 ```
 
-Upgrade stages both binaries and all installed catalog IDs. One durable
-selector publishes the release with its host configuration. The manager
-retains a previous release for `rollback`. A missing installed ID stops
-publication. The token, TLS files, listen address, capacity and allowlist
-stay. The daemon must have no live or suspended grants.
-
-An active service has 90 seconds to acknowledge startup of the selected
-generation after a successful restart command. A failure keeps the
-operation pending. Run `sudo ./execenvctl upgrade` again to recover
-from local files, or use `sudo ./execenvctl rollback` on an empty host.
-An offline upgrade leaves the service stopped and requires a separate
-readiness check after starting it.
+Upgrade verifies both binaries and every installed catalog ID from the
+target tag before publishing replacements, then restarts the daemon. The
+daemon must have no live grants, including suspended grants, because a
+release can change the guest protocol or the boot artifacts needed for
+restore. A failed restart leaves an upgrade pending. Re-run upgrade to
+finish activation. See [operations](docs/operations.md) for rollback and recovery.
+Token, TLS files, listen address, capacity, and allowlist stay.
+If an installed id is missing from the new index, upgrade fails before
+binaries move. When everything already matches: `upgraded=already current`.
 
 Managed installations use Firecracker and jailer 1.17.0. Before changing
 the pair, let running grants finish and thaw any grants suspended with
 the old runtime while it can still load their saved state. Revoke each
 grant after you have recovered any needed output or workspace changes.
-Then follow the upgrade procedure above. The old runtime continues
-to run any monitors it already started. Reusable templates are rebuilt
-for the new runtime.
+Follow the upgrade steps above. The managed restart activates the selected
+pair. Reusable templates are rebuilt for the new runtime.
 
 For an externally managed pair, run `firecracker --version` and
 `jailer --version` using the executable paths in Host configuration.
@@ -1519,7 +1451,7 @@ the daemon. See the [Firecracker advisory](https://github.com/firecracker-microv
 
 The updated daemon requires guest protocol 7. Upgrade installed images
 from the same release as the daemon, or rebuild locally managed images
-with its guest helper. Remote protocol 4 remains supported.
+with its guest helper. Both remote peers must use protocol 5.
 
 ---
 
@@ -1532,13 +1464,9 @@ make build    # stamps Release, Build, and Tag when HEAD is an exact git tag
 ```
 
 Pull requests run `make check`. Catalog-related pull requests smoke-bake
-`fixture`. Version tags start the [release acceptance workflow](docs/release-acceptance.md).
-Publication requires validated build inputs, boot checks for the images
-and distribution evidence. Local hardware checks use `make isolation`,
-`make network`, `make process-events` and `make certify`.
-See [lifecycle and diagnostics](docs/lifecycle.md)
-for recovery behavior and the counters in `Ready`. The [validation guide](docs/validation.md)
-describes hardware prerequisites, resource measurements and journal soaks.
+`fixture`. Pushing `v*` publishes linux/amd64 binaries and language
+disks. Isolation hardware tests are opt-in (`make isolation`,
+`make certify`).
 
 Bake (`scripts/bake`) is CI-only. It is not an `execenv` command and is
 not installed on the grant host.

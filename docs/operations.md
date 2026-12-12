@@ -79,8 +79,8 @@ Run each step only after the preceding one has succeeded. During
 maintenance a manager lock serializes mutations. A private owner holds
 admission closed on the operator socket, including across restart.
 A previous manual drain remains in effect after a managed restart.
-`--force` can destroy non-durable grants on a catalog change. Release
-changes require an empty host even when that flag is supplied. An
+`--force` can destroy non-durable grants on a catalog change. Only `install`
+and `remove` accept it. Release changes require an empty host. An
 unresponsive running service must be recovered before proceeding.
 
 The manager stages a complete release under
