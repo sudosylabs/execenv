@@ -25,10 +25,11 @@ type Index struct {
 
 // IndexImage is one published disk. Rootfs is the download name.
 type IndexImage struct {
-	ID     string      `json:"id"`
-	Rootfs string      `json:"rootfs,omitempty"`
-	Parts  []IndexPart `json:"rootfs_parts,omitempty"`
-	Hash   string      `json:"hash"`
+	kernelSum, rootfsSum string
+	ID                   string      `json:"id"`
+	Rootfs               string      `json:"rootfs,omitempty"`
+	Parts                []IndexPart `json:"rootfs_parts,omitempty"`
+	Hash                 string      `json:"hash"`
 }
 
 type IndexPart struct {

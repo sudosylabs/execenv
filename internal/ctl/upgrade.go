@@ -120,6 +120,9 @@ func Upgrade(opts Options, stdout io.Writer) (result error) {
 		entry, _ := idx.lookup(current.ID)
 		if current.Hash == entry.Hash {
 			if catalogImageReady(current) {
+				if err := entry.verifyAssets(current.Kernel, current.Rootfs); err != nil {
+					return err
+				}
 				continue
 			}
 		}
@@ -240,7 +243,7 @@ func prepareCatalogImage(opts Options, base, kernelName string, entry IndexImage
 	dest := filepath.Join(dir, hash)
 	image := daemon.Image{ID: entry.ID, Kernel: filepath.Join(dest, "kernel"), Rootfs: filepath.Join(dest, "rootfs"), Hash: hash}
 	if catalogImageReady(image) {
-		return image, nil
+		return image, entry.verifyAssets(image.Kernel, image.Rootfs)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return daemon.Image{}, wrap("upgrade", err)
@@ -289,6 +292,9 @@ func prepareCatalogImage(opts Options, base, kernelName string, entry IndexImage
 	if sum, err := isolated.Digest(stagedKernel, stagedRootfs); err != nil || sum != hash {
 		return daemon.Image{}, fmt.Errorf("catalog hash does not match kernel+rootfs on disk")
 	}
+	if err := entry.verifyAssets(stagedKernel, stagedRootfs); err != nil {
+		return daemon.Image{}, err
+	}
 	if !catalogAssetReady(stagedKernel) || !catalogAssetReady(stagedRootfs) {
 		return daemon.Image{}, errors.New("staged catalog permissions invalid")
 	}
@@ -300,7 +306,7 @@ func prepareCatalogImage(opts Options, base, kernelName string, entry IndexImage
 	}
 	if err := os.Rename(stage, dest); err != nil {
 		if catalogImageReady(image) {
-			return image, nil
+			return image, entry.verifyAssets(image.Kernel, image.Rootfs)
 		}
 		if _, statErr := os.Stat(dest); statErr != nil {
 			return daemon.Image{}, err

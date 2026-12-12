@@ -64,10 +64,40 @@ func (o Options) fetchIndex(base string, sums map[string]string) (Index, error) 
 	if err != nil {
 		return Index{}, err
 	}
-	// Older unpinned release fixtures can lack the index checksum. A
+	// Older release manifests may omit the index checksum. A
 	// pinned channel must authenticate the catalog before following it.
 	if want := sums["index.json"]; (pin != "" || want != "") && want != fmt.Sprintf("%x", sha256.Sum256(raw)) {
 		return Index{}, wrap("release", errors.New("index.json missing from SHA256SUMS or checksum mismatch"))
 	}
-	return parseIndex(raw)
+	idx, err := parseIndex(raw)
+	if err != nil || pin == "" {
+		return idx, err
+	}
+	for i := range idx.Images {
+		img := &idx.Images[i]
+		if img.Hash == "" {
+			continue
+		}
+		img.kernelSum = sums[idx.Kernel]
+		img.rootfsSum = sums[img.Rootfs]
+		if img.kernelSum == "" || img.Rootfs != "" && img.rootfsSum == "" {
+			return Index{}, errors.New("pinned manifest does not cover catalog assets")
+		}
+		for _, part := range img.Parts {
+			if sums[part.Name] == "" || !strings.EqualFold(sums[part.Name], part.SHA256) {
+				return Index{}, errors.New("catalog part differs from pinned manifest")
+			}
+		}
+	}
+	return idx, nil
+}
+
+// The canonical image digest concatenates kernel and root filesystem bytes.
+// Pinned channels additionally authenticate the file boundary, including
+// when a cached pair bypasses downloading individual parts.
+func (img IndexImage) verifyAssets(kernel, rootfs string) error {
+	if img.kernelSum != "" && !fileMatches(kernel, img.kernelSum) || img.rootfsSum != "" && !fileMatches(rootfs, img.rootfsSum) {
+		return errors.New("catalog asset differs from pinned manifest")
+	}
+	return nil
 }

@@ -145,3 +145,22 @@ func TestRejectAmbiguousReleaseManifest(t *testing.T) {
 		}
 	}
 }
+
+func TestPinnedCatalogAuthenticatesIndividualAssets(t *testing.T) {
+	t.Parallel()
+	opts := testOpts(t, t.TempDir())
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	index := []byte(`{"kernel":"kernel","images":[{"id":"fixture","rootfs":"disk","hash":"` + hashBytes([]byte("ABCDEF")) + `"}]}`)
+	sums := checksumFile(map[string][]byte{"index.json": index, "kernel": []byte("ABC"), "disk": []byte("DEF")})
+	srv := newReleaseServer(t, map[string][]byte{"index.json": index, checksumName: sums, "kernel": []byte("AB"), "disk": []byte("CDEF")})
+	opts.ReleaseURL = srv.URL
+	opts.ManifestSHA256 = hashBytes(sums)
+	if err := Install(opts, "fixture", nil); err == nil || !strings.Contains(err.Error(), "pinned manifest") {
+		t.Fatalf("invalid asset boundaries: %v", err)
+	}
+	if got := installedIDs(opts); len(got) != 0 {
+		t.Fatal("unverified catalog was selected")
+	}
+}
