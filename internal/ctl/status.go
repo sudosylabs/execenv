@@ -47,11 +47,9 @@ func Status(opts Options, stdout io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "unit=%s\n", unit)
 		fmt.Fprintln(stdout, daemonSummary(opts))
-		selected, err := opts.selected("current")
+		selected, err := opts.installedRelease()
 		if err != nil {
 			selected = "invalid"
-		} else if selected == "" {
-			selected = "flat"
 		}
 		fmt.Fprintf(stdout, "generation=%s\n", selected)
 		pending, err := hostplatform.ReadMaintenance(opts.configPath())

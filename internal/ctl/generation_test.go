@@ -171,6 +171,10 @@ func TestUpgradeRequiresManagedInstallation(t *testing.T) {
 	if err := Upgrade(opts, nil); err == nil || !strings.Contains(err.Error(), "unsupported installation layout") {
 		t.Fatalf("upgrade: %v", err)
 	}
+	var status bytes.Buffer
+	if err := Status(opts, &status); err != nil || !strings.Contains(status.String(), "generation=invalid") {
+		t.Fatalf("status: %v %s", err, status.String())
+	}
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
 		t.Fatal("configuration replaced")
 	}
