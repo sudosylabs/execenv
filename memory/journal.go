@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/internal/journal"
@@ -134,7 +135,9 @@ func (e *environment) Observe(ctx context.Context, request execenv.ObserveReques
 		var page execenv.ObservationPage
 		err := e.journaled(ctx, request.Fence, func() error {
 			var err error
+			started := time.Now()
 			page, err = e.journal.Observe(ctx, request.Fence, request.After, request.Limit)
+			e.host.metrics.Observation(&e.stats, started, page, err)
 			return err
 		})
 		return page, err
@@ -152,7 +155,7 @@ func (e *environment) OpenObservationContent(ctx context.Context, fence execenv.
 }
 
 func (e *environment) AcknowledgeObservations(ctx context.Context, fence execenv.ProjectionFence, through uint64) error {
-	return e.journaled(ctx, fence, func() error { return e.journal.Acknowledge(fence, through) })
+	return e.journaled(ctx, fence, func() error { return e.stats.Acknowledge(through, e.journal.Acknowledge(fence, through)) })
 }
 
 func (e *environment) ConfirmObservationProjection(ctx context.Context, binding execenv.ObservationProjection) error {

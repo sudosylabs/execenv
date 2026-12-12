@@ -90,6 +90,30 @@ type Report struct {
 	// Templates are the saved machines grants start from instead of
 	// booting: one per image and operator shape, once it is built.
 	Templates []TemplateStatus
+	// Operations contains aggregate counters for this host process.
+	Operations OperationalStats
+}
+
+// OperationalStats has no per-grant labels. Nanos fields are cumulative
+// elapsed nanoseconds. UnconfirmedGrants and PendingObservations are
+// gauges. The latter uses each held grant's latest observed cursors.
+// An older peer can omit this snapshot, leaving all fields zero.
+type OperationalStats struct {
+	Transitions            uint64
+	UnconfirmedTransitions uint64
+	TransitionNanos        uint64
+	CleanupAttempts        uint64
+	CleanupRetries         uint64
+	CleanupFailures        uint64
+	CleanupNanos           uint64
+	CapacityRefusals       uint64
+	RefusedAdmissionNanos  uint64
+	RecorderReadFailures   uint64
+	RecorderReadNanos      uint64
+	ObservationScans       uint64
+	ObservationScanNanos   uint64
+	PendingObservations    uint64
+	UnconfirmedGrants      uint64
 }
 
 // TemplateStatus is one template: a machine of Shape booted from Image and

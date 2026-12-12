@@ -18,6 +18,7 @@ import (
 	"github.com/sudosylabs/execenv/internal/control"
 	"github.com/sudosylabs/execenv/internal/files"
 	"github.com/sudosylabs/execenv/internal/grants"
+	"github.com/sudosylabs/execenv/internal/hoststats"
 	"github.com/sudosylabs/execenv/internal/journal"
 	"github.com/sudosylabs/execenv/internal/lifetime"
 	"github.com/sudosylabs/execenv/internal/portconn"
@@ -51,6 +52,7 @@ type Config struct {
 
 // Host is an in-process execenv.Host. It is not isolated.
 type Host struct {
+	metrics  hoststats.Counters
 	mu       sync.Mutex
 	images   []execenv.Image
 	pool     *capacity.Pool
@@ -72,6 +74,7 @@ type Host struct {
 }
 
 type environment struct {
+	stats     hoststats.Grant
 	ports     portconn.Set
 	listeners map[netip.AddrPort]portListener
 
@@ -212,7 +215,12 @@ func (h *Host) Ready(ctx context.Context) (execenv.Report, error) {
 	case h.draining:
 		usable, reason = false, execenv.ReasonDraining
 	}
-	report := execenv.Report{
+	stats := h.metrics.Snapshot()
+	for _, e := range h.grants {
+		r, _ := e.control.Peek()
+		e.stats.AddTo(&stats, r)
+	}
+	report := execenv.Report{Operations: stats,
 		Usable:    usable,
 		Reason:    reason,
 		Grants:    len(h.grants),
@@ -227,7 +235,9 @@ func (h *Host) Ready(ctx context.Context) (execenv.Report, error) {
 }
 
 // Ensure creates or returns the grant named by spec.
-func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, error) {
+func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (_ execenv.Env, resultErr error) {
+	started := time.Now()
+	defer func() { h.metrics.Admission(started, resultErr) }()
 	if err := ctx.Err(); err != nil {
 		return nil, execenv.Error("ensure", err)
 	}
@@ -315,6 +325,7 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 	// above the same process manager every adapter shares.
 	env.procs = procs.New(env.startProcess)
 	env.public = env
+	env.control.Track(&h.metrics)
 	if spec.WallTimeout > 0 || spec.IdleTimeout > 0 {
 		env.timer = lifetime.New(func(r lifetime.Reason) { h.expire(env, r) })
 		env.public = lifetime.Watch(env, env.timer)
@@ -519,7 +530,9 @@ func (e *environment) revoke() error {
 }
 
 // stop ends the environment for cause, ErrRevoked or ErrLost.
-func (e *environment) stop(cause error) error {
+func (e *environment) stop(cause error) (resultErr error) {
+	started := time.Now()
+	defer func() { e.host.metrics.Cleanup(&e.stats, started, resultErr) }()
 	e.timer.Stop()
 	e.mu.Lock()
 	defer e.mu.Unlock()

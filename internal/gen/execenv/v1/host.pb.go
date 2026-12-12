@@ -1112,6 +1112,7 @@ type Report struct {
 	GrantMax *Resources `protobuf:"bytes,13,opt,name=grant_max,json=grantMax,proto3" json:"grant_max,omitempty"`
 	// templates are the saved machines grants start from instead of booting.
 	Templates     []*TemplateStatus `protobuf:"bytes,14,rep,name=templates,proto3" json:"templates,omitempty"`
+	Operations    *OperationalStats `protobuf:"bytes,15,opt,name=operations,proto3" json:"operations,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1244,6 +1245,171 @@ func (x *Report) GetTemplates() []*TemplateStatus {
 	return nil
 }
 
+func (x *Report) GetOperations() *OperationalStats {
+	if x != nil {
+		return x.Operations
+	}
+	return nil
+}
+
+// Cumulative counters for the host process. Durations are nanoseconds.
+// The last two fields are gauges over currently held grants.
+type OperationalStats struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	Transitions            uint64                 `protobuf:"varint,1,opt,name=transitions,proto3" json:"transitions,omitempty"`
+	UnconfirmedTransitions uint64                 `protobuf:"varint,2,opt,name=unconfirmed_transitions,json=unconfirmedTransitions,proto3" json:"unconfirmed_transitions,omitempty"`
+	TransitionNanos        uint64                 `protobuf:"varint,3,opt,name=transition_nanos,json=transitionNanos,proto3" json:"transition_nanos,omitempty"`
+	CleanupAttempts        uint64                 `protobuf:"varint,4,opt,name=cleanup_attempts,json=cleanupAttempts,proto3" json:"cleanup_attempts,omitempty"`
+	CleanupRetries         uint64                 `protobuf:"varint,5,opt,name=cleanup_retries,json=cleanupRetries,proto3" json:"cleanup_retries,omitempty"`
+	CleanupFailures        uint64                 `protobuf:"varint,6,opt,name=cleanup_failures,json=cleanupFailures,proto3" json:"cleanup_failures,omitempty"`
+	CleanupNanos           uint64                 `protobuf:"varint,7,opt,name=cleanup_nanos,json=cleanupNanos,proto3" json:"cleanup_nanos,omitempty"`
+	CapacityRefusals       uint64                 `protobuf:"varint,8,opt,name=capacity_refusals,json=capacityRefusals,proto3" json:"capacity_refusals,omitempty"`
+	RefusedAdmissionNanos  uint64                 `protobuf:"varint,9,opt,name=refused_admission_nanos,json=refusedAdmissionNanos,proto3" json:"refused_admission_nanos,omitempty"`
+	RecorderReadFailures   uint64                 `protobuf:"varint,10,opt,name=recorder_read_failures,json=recorderReadFailures,proto3" json:"recorder_read_failures,omitempty"`
+	RecorderReadNanos      uint64                 `protobuf:"varint,11,opt,name=recorder_read_nanos,json=recorderReadNanos,proto3" json:"recorder_read_nanos,omitempty"`
+	ObservationScans       uint64                 `protobuf:"varint,12,opt,name=observation_scans,json=observationScans,proto3" json:"observation_scans,omitempty"`
+	ObservationScanNanos   uint64                 `protobuf:"varint,13,opt,name=observation_scan_nanos,json=observationScanNanos,proto3" json:"observation_scan_nanos,omitempty"`
+	PendingObservations    uint64                 `protobuf:"varint,14,opt,name=pending_observations,json=pendingObservations,proto3" json:"pending_observations,omitempty"`
+	UnconfirmedGrants      uint64                 `protobuf:"varint,15,opt,name=unconfirmed_grants,json=unconfirmedGrants,proto3" json:"unconfirmed_grants,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *OperationalStats) Reset() {
+	*x = OperationalStats{}
+	mi := &file_execenv_v1_host_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OperationalStats) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OperationalStats) ProtoMessage() {}
+
+func (x *OperationalStats) ProtoReflect() protoreflect.Message {
+	mi := &file_execenv_v1_host_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OperationalStats.ProtoReflect.Descriptor instead.
+func (*OperationalStats) Descriptor() ([]byte, []int) {
+	return file_execenv_v1_host_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *OperationalStats) GetTransitions() uint64 {
+	if x != nil {
+		return x.Transitions
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetUnconfirmedTransitions() uint64 {
+	if x != nil {
+		return x.UnconfirmedTransitions
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetTransitionNanos() uint64 {
+	if x != nil {
+		return x.TransitionNanos
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetCleanupAttempts() uint64 {
+	if x != nil {
+		return x.CleanupAttempts
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetCleanupRetries() uint64 {
+	if x != nil {
+		return x.CleanupRetries
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetCleanupFailures() uint64 {
+	if x != nil {
+		return x.CleanupFailures
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetCleanupNanos() uint64 {
+	if x != nil {
+		return x.CleanupNanos
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetCapacityRefusals() uint64 {
+	if x != nil {
+		return x.CapacityRefusals
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetRefusedAdmissionNanos() uint64 {
+	if x != nil {
+		return x.RefusedAdmissionNanos
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetRecorderReadFailures() uint64 {
+	if x != nil {
+		return x.RecorderReadFailures
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetRecorderReadNanos() uint64 {
+	if x != nil {
+		return x.RecorderReadNanos
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetObservationScans() uint64 {
+	if x != nil {
+		return x.ObservationScans
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetObservationScanNanos() uint64 {
+	if x != nil {
+		return x.ObservationScanNanos
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetPendingObservations() uint64 {
+	if x != nil {
+		return x.PendingObservations
+	}
+	return 0
+}
+
+func (x *OperationalStats) GetUnconfirmedGrants() uint64 {
+	if x != nil {
+		return x.UnconfirmedGrants
+	}
+	return 0
+}
+
 type TemplateStatus struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	Image  string                 `protobuf:"bytes,1,opt,name=image,proto3" json:"image,omitempty"`
@@ -1258,7 +1424,7 @@ type TemplateStatus struct {
 
 func (x *TemplateStatus) Reset() {
 	*x = TemplateStatus{}
-	mi := &file_execenv_v1_host_proto_msgTypes[18]
+	mi := &file_execenv_v1_host_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1270,7 +1436,7 @@ func (x *TemplateStatus) String() string {
 func (*TemplateStatus) ProtoMessage() {}
 
 func (x *TemplateStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_execenv_v1_host_proto_msgTypes[18]
+	mi := &file_execenv_v1_host_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1283,7 +1449,7 @@ func (x *TemplateStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TemplateStatus.ProtoReflect.Descriptor instead.
 func (*TemplateStatus) Descriptor() ([]byte, []int) {
-	return file_execenv_v1_host_proto_rawDescGZIP(), []int{18}
+	return file_execenv_v1_host_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *TemplateStatus) GetImage() string {
@@ -1332,7 +1498,7 @@ type Capacity struct {
 
 func (x *Capacity) Reset() {
 	*x = Capacity{}
-	mi := &file_execenv_v1_host_proto_msgTypes[19]
+	mi := &file_execenv_v1_host_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1344,7 +1510,7 @@ func (x *Capacity) String() string {
 func (*Capacity) ProtoMessage() {}
 
 func (x *Capacity) ProtoReflect() protoreflect.Message {
-	mi := &file_execenv_v1_host_proto_msgTypes[19]
+	mi := &file_execenv_v1_host_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1357,7 +1523,7 @@ func (x *Capacity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Capacity.ProtoReflect.Descriptor instead.
 func (*Capacity) Descriptor() ([]byte, []int) {
-	return file_execenv_v1_host_proto_rawDescGZIP(), []int{19}
+	return file_execenv_v1_host_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Capacity) GetTotal() int64 {
@@ -1400,7 +1566,7 @@ type Spec struct {
 
 func (x *Spec) Reset() {
 	*x = Spec{}
-	mi := &file_execenv_v1_host_proto_msgTypes[20]
+	mi := &file_execenv_v1_host_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1412,7 +1578,7 @@ func (x *Spec) String() string {
 func (*Spec) ProtoMessage() {}
 
 func (x *Spec) ProtoReflect() protoreflect.Message {
-	mi := &file_execenv_v1_host_proto_msgTypes[20]
+	mi := &file_execenv_v1_host_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1425,7 +1591,7 @@ func (x *Spec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Spec.ProtoReflect.Descriptor instead.
 func (*Spec) Descriptor() ([]byte, []int) {
-	return file_execenv_v1_host_proto_rawDescGZIP(), []int{20}
+	return file_execenv_v1_host_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *Spec) GetId() string {
@@ -1507,7 +1673,7 @@ type EnsureGrantRequest struct {
 
 func (x *EnsureGrantRequest) Reset() {
 	*x = EnsureGrantRequest{}
-	mi := &file_execenv_v1_host_proto_msgTypes[21]
+	mi := &file_execenv_v1_host_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1519,7 +1685,7 @@ func (x *EnsureGrantRequest) String() string {
 func (*EnsureGrantRequest) ProtoMessage() {}
 
 func (x *EnsureGrantRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_execenv_v1_host_proto_msgTypes[21]
+	mi := &file_execenv_v1_host_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1532,7 +1698,7 @@ func (x *EnsureGrantRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureGrantRequest.ProtoReflect.Descriptor instead.
 func (*EnsureGrantRequest) Descriptor() ([]byte, []int) {
-	return file_execenv_v1_host_proto_rawDescGZIP(), []int{21}
+	return file_execenv_v1_host_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *EnsureGrantRequest) GetSpec() *Spec {
@@ -1551,7 +1717,7 @@ type EnsureGrantResponse struct {
 
 func (x *EnsureGrantResponse) Reset() {
 	*x = EnsureGrantResponse{}
-	mi := &file_execenv_v1_host_proto_msgTypes[22]
+	mi := &file_execenv_v1_host_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1563,7 +1729,7 @@ func (x *EnsureGrantResponse) String() string {
 func (*EnsureGrantResponse) ProtoMessage() {}
 
 func (x *EnsureGrantResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_execenv_v1_host_proto_msgTypes[22]
+	mi := &file_execenv_v1_host_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1576,7 +1742,7 @@ func (x *EnsureGrantResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureGrantResponse.ProtoReflect.Descriptor instead.
 func (*EnsureGrantResponse) Descriptor() ([]byte, []int) {
-	return file_execenv_v1_host_proto_rawDescGZIP(), []int{22}
+	return file_execenv_v1_host_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *EnsureGrantResponse) GetEpoch() string {
@@ -1598,7 +1764,7 @@ type RevokeGrantRequest struct {
 
 func (x *RevokeGrantRequest) Reset() {
 	*x = RevokeGrantRequest{}
-	mi := &file_execenv_v1_host_proto_msgTypes[23]
+	mi := &file_execenv_v1_host_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1610,7 +1776,7 @@ func (x *RevokeGrantRequest) String() string {
 func (*RevokeGrantRequest) ProtoMessage() {}
 
 func (x *RevokeGrantRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_execenv_v1_host_proto_msgTypes[23]
+	mi := &file_execenv_v1_host_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1623,7 +1789,7 @@ func (x *RevokeGrantRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeGrantRequest.ProtoReflect.Descriptor instead.
 func (*RevokeGrantRequest) Descriptor() ([]byte, []int) {
-	return file_execenv_v1_host_proto_rawDescGZIP(), []int{23}
+	return file_execenv_v1_host_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *RevokeGrantRequest) GetGrantId() string {
@@ -1648,7 +1814,7 @@ type RevokeGrantResponse struct {
 
 func (x *RevokeGrantResponse) Reset() {
 	*x = RevokeGrantResponse{}
-	mi := &file_execenv_v1_host_proto_msgTypes[24]
+	mi := &file_execenv_v1_host_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1660,7 +1826,7 @@ func (x *RevokeGrantResponse) String() string {
 func (*RevokeGrantResponse) ProtoMessage() {}
 
 func (x *RevokeGrantResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_execenv_v1_host_proto_msgTypes[24]
+	mi := &file_execenv_v1_host_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1673,7 +1839,7 @@ func (x *RevokeGrantResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeGrantResponse.ProtoReflect.Descriptor instead.
 func (*RevokeGrantResponse) Descriptor() ([]byte, []int) {
-	return file_execenv_v1_host_proto_rawDescGZIP(), []int{24}
+	return file_execenv_v1_host_proto_rawDescGZIP(), []int{25}
 }
 
 var File_execenv_v1_host_proto protoreflect.FileDescriptor
@@ -1734,7 +1900,7 @@ const file_execenv_v1_host_proto_rawDesc = "" +
 	"\bfeatures\x18\x02 \x03(\tR\bfeatures\x12\x1a\n" +
 	"\bisolated\x18\x03 \x01(\bR\bisolated\x12\x18\n" +
 	"\arelease\x18\x04 \x01(\tR\arelease\"\x12\n" +
-	"\x10GetReportRequest\"\xc0\x04\n" +
+	"\x10GetReportRequest\"\xfe\x04\n" +
 	"\x06Report\x12\x16\n" +
 	"\x06usable\x18\x01 \x01(\bR\x06usable\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x16\n" +
@@ -1752,7 +1918,27 @@ const file_execenv_v1_host_proto_rawDesc = "" +
 	"disk_bytes\x18\v \x01(\v2\x14.execenv.v1.CapacityR\tdiskBytes\x121\n" +
 	"\bdefaults\x18\f \x01(\v2\x15.execenv.v1.ResourcesR\bdefaults\x122\n" +
 	"\tgrant_max\x18\r \x01(\v2\x15.execenv.v1.ResourcesR\bgrantMax\x128\n" +
-	"\ttemplates\x18\x0e \x03(\v2\x1a.execenv.v1.TemplateStatusR\ttemplates\"\x84\x01\n" +
+	"\ttemplates\x18\x0e \x03(\v2\x1a.execenv.v1.TemplateStatusR\ttemplates\x12<\n" +
+	"\n" +
+	"operations\x18\x0f \x01(\v2\x1c.execenv.v1.OperationalStatsR\n" +
+	"operations\"\xcc\x05\n" +
+	"\x10OperationalStats\x12 \n" +
+	"\vtransitions\x18\x01 \x01(\x04R\vtransitions\x127\n" +
+	"\x17unconfirmed_transitions\x18\x02 \x01(\x04R\x16unconfirmedTransitions\x12)\n" +
+	"\x10transition_nanos\x18\x03 \x01(\x04R\x0ftransitionNanos\x12)\n" +
+	"\x10cleanup_attempts\x18\x04 \x01(\x04R\x0fcleanupAttempts\x12'\n" +
+	"\x0fcleanup_retries\x18\x05 \x01(\x04R\x0ecleanupRetries\x12)\n" +
+	"\x10cleanup_failures\x18\x06 \x01(\x04R\x0fcleanupFailures\x12#\n" +
+	"\rcleanup_nanos\x18\a \x01(\x04R\fcleanupNanos\x12+\n" +
+	"\x11capacity_refusals\x18\b \x01(\x04R\x10capacityRefusals\x126\n" +
+	"\x17refused_admission_nanos\x18\t \x01(\x04R\x15refusedAdmissionNanos\x124\n" +
+	"\x16recorder_read_failures\x18\n" +
+	" \x01(\x04R\x14recorderReadFailures\x12.\n" +
+	"\x13recorder_read_nanos\x18\v \x01(\x04R\x11recorderReadNanos\x12+\n" +
+	"\x11observation_scans\x18\f \x01(\x04R\x10observationScans\x124\n" +
+	"\x16observation_scan_nanos\x18\r \x01(\x04R\x14observationScanNanos\x121\n" +
+	"\x14pending_observations\x18\x0e \x01(\x04R\x13pendingObservations\x12-\n" +
+	"\x12unconfirmed_grants\x18\x0f \x01(\x04R\x11unconfirmedGrants\"\x84\x01\n" +
 	"\x0eTemplateStatus\x12\x14\n" +
 	"\x05image\x18\x01 \x01(\tR\x05image\x12\x14\n" +
 	"\x05shape\x18\x02 \x01(\tR\x05shape\x12\x14\n" +
@@ -1835,7 +2021,7 @@ func file_execenv_v1_host_proto_rawDescGZIP() []byte {
 }
 
 var file_execenv_v1_host_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_execenv_v1_host_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
+var file_execenv_v1_host_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_execenv_v1_host_proto_goTypes = []any{
 	(GrantState)(0),               // 0: execenv.v1.GrantState
 	(Isolation)(0),                // 1: execenv.v1.Isolation
@@ -1858,77 +2044,79 @@ var file_execenv_v1_host_proto_goTypes = []any{
 	(*HelloResponse)(nil),         // 18: execenv.v1.HelloResponse
 	(*GetReportRequest)(nil),      // 19: execenv.v1.GetReportRequest
 	(*Report)(nil),                // 20: execenv.v1.Report
-	(*TemplateStatus)(nil),        // 21: execenv.v1.TemplateStatus
-	(*Capacity)(nil),              // 22: execenv.v1.Capacity
-	(*Spec)(nil),                  // 23: execenv.v1.Spec
-	(*EnsureGrantRequest)(nil),    // 24: execenv.v1.EnsureGrantRequest
-	(*EnsureGrantResponse)(nil),   // 25: execenv.v1.EnsureGrantResponse
-	(*RevokeGrantRequest)(nil),    // 26: execenv.v1.RevokeGrantRequest
-	(*RevokeGrantResponse)(nil),   // 27: execenv.v1.RevokeGrantResponse
-	nil,                           // 28: execenv.v1.GrantInfo.LabelsEntry
-	nil,                           // 29: execenv.v1.Spec.LabelsEntry
-	(Network)(0),                  // 30: execenv.v1.Network
-	(*Resources)(nil),             // 31: execenv.v1.Resources
-	(*timestamppb.Timestamp)(nil), // 32: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),   // 33: google.protobuf.Duration
-	(*Limits)(nil),                // 34: execenv.v1.Limits
+	(*OperationalStats)(nil),      // 21: execenv.v1.OperationalStats
+	(*TemplateStatus)(nil),        // 22: execenv.v1.TemplateStatus
+	(*Capacity)(nil),              // 23: execenv.v1.Capacity
+	(*Spec)(nil),                  // 24: execenv.v1.Spec
+	(*EnsureGrantRequest)(nil),    // 25: execenv.v1.EnsureGrantRequest
+	(*EnsureGrantResponse)(nil),   // 26: execenv.v1.EnsureGrantResponse
+	(*RevokeGrantRequest)(nil),    // 27: execenv.v1.RevokeGrantRequest
+	(*RevokeGrantResponse)(nil),   // 28: execenv.v1.RevokeGrantResponse
+	nil,                           // 29: execenv.v1.GrantInfo.LabelsEntry
+	nil,                           // 30: execenv.v1.Spec.LabelsEntry
+	(Network)(0),                  // 31: execenv.v1.Network
+	(*Resources)(nil),             // 32: execenv.v1.Resources
+	(*timestamppb.Timestamp)(nil), // 33: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),   // 34: google.protobuf.Duration
+	(*Limits)(nil),                // 35: execenv.v1.Limits
 }
 var file_execenv_v1_host_proto_depIdxs = []int32{
-	30, // 0: execenv.v1.GrantInfo.network:type_name -> execenv.v1.Network
-	31, // 1: execenv.v1.GrantInfo.resources:type_name -> execenv.v1.Resources
-	28, // 2: execenv.v1.GrantInfo.labels:type_name -> execenv.v1.GrantInfo.LabelsEntry
+	31, // 0: execenv.v1.GrantInfo.network:type_name -> execenv.v1.Network
+	32, // 1: execenv.v1.GrantInfo.resources:type_name -> execenv.v1.Resources
+	29, // 2: execenv.v1.GrantInfo.labels:type_name -> execenv.v1.GrantInfo.LabelsEntry
 	0,  // 3: execenv.v1.GrantInfo.state:type_name -> execenv.v1.GrantState
-	32, // 4: execenv.v1.GrantInfo.started:type_name -> google.protobuf.Timestamp
-	22, // 5: execenv.v1.HostCapacity.cpu_millis:type_name -> execenv.v1.Capacity
-	22, // 6: execenv.v1.HostCapacity.memory_bytes:type_name -> execenv.v1.Capacity
-	22, // 7: execenv.v1.HostCapacity.disk_bytes:type_name -> execenv.v1.Capacity
+	33, // 4: execenv.v1.GrantInfo.started:type_name -> google.protobuf.Timestamp
+	23, // 5: execenv.v1.HostCapacity.cpu_millis:type_name -> execenv.v1.Capacity
+	23, // 6: execenv.v1.HostCapacity.memory_bytes:type_name -> execenv.v1.Capacity
+	23, // 7: execenv.v1.HostCapacity.disk_bytes:type_name -> execenv.v1.Capacity
 	3,  // 8: execenv.v1.HostEvent.grant:type_name -> execenv.v1.GrantInfo
 	4,  // 9: execenv.v1.HostEvent.capacity:type_name -> execenv.v1.HostCapacity
 	3,  // 10: execenv.v1.ListGrantsResponse.grants:type_name -> execenv.v1.GrantInfo
 	11, // 11: execenv.v1.ListSeedsResponse.seeds:type_name -> execenv.v1.Seed
-	30, // 12: execenv.v1.Report.networks:type_name -> execenv.v1.Network
+	31, // 12: execenv.v1.Report.networks:type_name -> execenv.v1.Network
 	1,  // 13: execenv.v1.Report.isolation:type_name -> execenv.v1.Isolation
-	22, // 14: execenv.v1.Report.cpu_millis:type_name -> execenv.v1.Capacity
-	22, // 15: execenv.v1.Report.memory_bytes:type_name -> execenv.v1.Capacity
-	22, // 16: execenv.v1.Report.disk_bytes:type_name -> execenv.v1.Capacity
-	31, // 17: execenv.v1.Report.defaults:type_name -> execenv.v1.Resources
-	31, // 18: execenv.v1.Report.grant_max:type_name -> execenv.v1.Resources
-	21, // 19: execenv.v1.Report.templates:type_name -> execenv.v1.TemplateStatus
-	30, // 20: execenv.v1.Spec.network:type_name -> execenv.v1.Network
-	31, // 21: execenv.v1.Spec.resources:type_name -> execenv.v1.Resources
-	33, // 22: execenv.v1.Spec.wall_timeout:type_name -> google.protobuf.Duration
-	33, // 23: execenv.v1.Spec.idle_timeout:type_name -> google.protobuf.Duration
-	2,  // 24: execenv.v1.Spec.idle_action:type_name -> execenv.v1.IdleAction
-	29, // 25: execenv.v1.Spec.labels:type_name -> execenv.v1.Spec.LabelsEntry
-	34, // 26: execenv.v1.Spec.limits:type_name -> execenv.v1.Limits
-	23, // 27: execenv.v1.EnsureGrantRequest.spec:type_name -> execenv.v1.Spec
-	17, // 28: execenv.v1.HostService.Hello:input_type -> execenv.v1.HelloRequest
-	19, // 29: execenv.v1.HostService.GetReport:input_type -> execenv.v1.GetReportRequest
-	24, // 30: execenv.v1.HostService.EnsureGrant:input_type -> execenv.v1.EnsureGrantRequest
-	26, // 31: execenv.v1.HostService.RevokeGrant:input_type -> execenv.v1.RevokeGrantRequest
-	12, // 32: execenv.v1.HostService.PutSeed:input_type -> execenv.v1.PutSeedRequest
-	13, // 33: execenv.v1.HostService.ListSeeds:input_type -> execenv.v1.ListSeedsRequest
-	15, // 34: execenv.v1.HostService.DeleteSeed:input_type -> execenv.v1.DeleteSeedRequest
-	6,  // 35: execenv.v1.HostService.ListGrants:input_type -> execenv.v1.ListGrantsRequest
-	8,  // 36: execenv.v1.HostService.WaitGrant:input_type -> execenv.v1.WaitGrantRequest
-	9,  // 37: execenv.v1.HostService.WatchGrant:input_type -> execenv.v1.WatchGrantRequest
-	10, // 38: execenv.v1.HostService.WatchHost:input_type -> execenv.v1.WatchHostRequest
-	18, // 39: execenv.v1.HostService.Hello:output_type -> execenv.v1.HelloResponse
-	20, // 40: execenv.v1.HostService.GetReport:output_type -> execenv.v1.Report
-	25, // 41: execenv.v1.HostService.EnsureGrant:output_type -> execenv.v1.EnsureGrantResponse
-	27, // 42: execenv.v1.HostService.RevokeGrant:output_type -> execenv.v1.RevokeGrantResponse
-	11, // 43: execenv.v1.HostService.PutSeed:output_type -> execenv.v1.Seed
-	14, // 44: execenv.v1.HostService.ListSeeds:output_type -> execenv.v1.ListSeedsResponse
-	16, // 45: execenv.v1.HostService.DeleteSeed:output_type -> execenv.v1.DeleteSeedResponse
-	7,  // 46: execenv.v1.HostService.ListGrants:output_type -> execenv.v1.ListGrantsResponse
-	3,  // 47: execenv.v1.HostService.WaitGrant:output_type -> execenv.v1.GrantInfo
-	3,  // 48: execenv.v1.HostService.WatchGrant:output_type -> execenv.v1.GrantInfo
-	5,  // 49: execenv.v1.HostService.WatchHost:output_type -> execenv.v1.HostEvent
-	39, // [39:50] is the sub-list for method output_type
-	28, // [28:39] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	23, // 14: execenv.v1.Report.cpu_millis:type_name -> execenv.v1.Capacity
+	23, // 15: execenv.v1.Report.memory_bytes:type_name -> execenv.v1.Capacity
+	23, // 16: execenv.v1.Report.disk_bytes:type_name -> execenv.v1.Capacity
+	32, // 17: execenv.v1.Report.defaults:type_name -> execenv.v1.Resources
+	32, // 18: execenv.v1.Report.grant_max:type_name -> execenv.v1.Resources
+	22, // 19: execenv.v1.Report.templates:type_name -> execenv.v1.TemplateStatus
+	21, // 20: execenv.v1.Report.operations:type_name -> execenv.v1.OperationalStats
+	31, // 21: execenv.v1.Spec.network:type_name -> execenv.v1.Network
+	32, // 22: execenv.v1.Spec.resources:type_name -> execenv.v1.Resources
+	34, // 23: execenv.v1.Spec.wall_timeout:type_name -> google.protobuf.Duration
+	34, // 24: execenv.v1.Spec.idle_timeout:type_name -> google.protobuf.Duration
+	2,  // 25: execenv.v1.Spec.idle_action:type_name -> execenv.v1.IdleAction
+	30, // 26: execenv.v1.Spec.labels:type_name -> execenv.v1.Spec.LabelsEntry
+	35, // 27: execenv.v1.Spec.limits:type_name -> execenv.v1.Limits
+	24, // 28: execenv.v1.EnsureGrantRequest.spec:type_name -> execenv.v1.Spec
+	17, // 29: execenv.v1.HostService.Hello:input_type -> execenv.v1.HelloRequest
+	19, // 30: execenv.v1.HostService.GetReport:input_type -> execenv.v1.GetReportRequest
+	25, // 31: execenv.v1.HostService.EnsureGrant:input_type -> execenv.v1.EnsureGrantRequest
+	27, // 32: execenv.v1.HostService.RevokeGrant:input_type -> execenv.v1.RevokeGrantRequest
+	12, // 33: execenv.v1.HostService.PutSeed:input_type -> execenv.v1.PutSeedRequest
+	13, // 34: execenv.v1.HostService.ListSeeds:input_type -> execenv.v1.ListSeedsRequest
+	15, // 35: execenv.v1.HostService.DeleteSeed:input_type -> execenv.v1.DeleteSeedRequest
+	6,  // 36: execenv.v1.HostService.ListGrants:input_type -> execenv.v1.ListGrantsRequest
+	8,  // 37: execenv.v1.HostService.WaitGrant:input_type -> execenv.v1.WaitGrantRequest
+	9,  // 38: execenv.v1.HostService.WatchGrant:input_type -> execenv.v1.WatchGrantRequest
+	10, // 39: execenv.v1.HostService.WatchHost:input_type -> execenv.v1.WatchHostRequest
+	18, // 40: execenv.v1.HostService.Hello:output_type -> execenv.v1.HelloResponse
+	20, // 41: execenv.v1.HostService.GetReport:output_type -> execenv.v1.Report
+	26, // 42: execenv.v1.HostService.EnsureGrant:output_type -> execenv.v1.EnsureGrantResponse
+	28, // 43: execenv.v1.HostService.RevokeGrant:output_type -> execenv.v1.RevokeGrantResponse
+	11, // 44: execenv.v1.HostService.PutSeed:output_type -> execenv.v1.Seed
+	14, // 45: execenv.v1.HostService.ListSeeds:output_type -> execenv.v1.ListSeedsResponse
+	16, // 46: execenv.v1.HostService.DeleteSeed:output_type -> execenv.v1.DeleteSeedResponse
+	7,  // 47: execenv.v1.HostService.ListGrants:output_type -> execenv.v1.ListGrantsResponse
+	3,  // 48: execenv.v1.HostService.WaitGrant:output_type -> execenv.v1.GrantInfo
+	3,  // 49: execenv.v1.HostService.WatchGrant:output_type -> execenv.v1.GrantInfo
+	5,  // 50: execenv.v1.HostService.WatchHost:output_type -> execenv.v1.HostEvent
+	40, // [40:51] is the sub-list for method output_type
+	29, // [29:40] is the sub-list for method input_type
+	29, // [29:29] is the sub-list for extension type_name
+	29, // [29:29] is the sub-list for extension extendee
+	0,  // [0:29] is the sub-list for field type_name
 }
 
 func init() { file_execenv_v1_host_proto_init() }
@@ -1951,7 +2139,7 @@ func file_execenv_v1_host_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_execenv_v1_host_proto_rawDesc), len(file_execenv_v1_host_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   27,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

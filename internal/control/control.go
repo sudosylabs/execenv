@@ -6,13 +6,16 @@ import (
 	"crypto/rand"
 	"errors"
 	"sync/atomic"
+	"time"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/hoststats"
 )
 
 // State owns one epoch's highest intent and acknowledgement. Adapters retain
 // this value for the complete epoch lifetime, including across remote sessions.
 type State struct {
+	metrics *hoststats.Counters
 	lock    chan struct{}
 	epoch   string
 	receipt execenv.ControlReceipt
@@ -102,6 +105,9 @@ func (s *State) release() {
 // OnChange has f told after every operation, once its lock is released.
 func (s *State) OnChange(f func()) { s.changed.Store(&f) }
 
+// Track sets the host counters before publication.
+func (s *State) Track(metrics *hoststats.Counters) { s.metrics = metrics }
+
 // SetPersistence installs the durable writer before the state is published.
 func (s *State) SetPersistence(save func(execenv.ControlReceipt) error) { s.save = save }
 
@@ -119,6 +125,10 @@ func (s *State) transition(next execenv.ControlReceipt, effect func() error) err
 }
 
 func (s *State) commit(next execenv.ControlReceipt, change Transition) error {
+	if s.metrics != nil {
+		start := time.Now()
+		defer func() { s.metrics.Transition(start, !s.receipt.Confirmed) }()
+	}
 	if s.save != nil {
 		if err := s.save(next); err != nil {
 			return err

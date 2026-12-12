@@ -10,12 +10,14 @@ import (
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/agent"
 	"github.com/sudosylabs/execenv/internal/control"
+	"github.com/sudosylabs/execenv/internal/hoststats"
 	"github.com/sudosylabs/execenv/internal/lifetime"
 	"github.com/sudosylabs/execenv/internal/portconn"
 	"github.com/sudosylabs/execenv/internal/procs"
 )
 
 type environment struct {
+	stats hoststats.Grant
 	ports portconn.Set
 
 	control *control.State
@@ -345,7 +347,9 @@ func (e *environment) revoke() error {
 
 // stop ends the environment for cause, ErrRevoked or ErrLost, and releases
 // its machine. A failed release is retried by the next stop.
-func (e *environment) stop(cause error) error {
+func (e *environment) stop(cause error) (resultErr error) {
+	started := time.Now()
+	defer func() { e.host.metrics.Cleanup(&e.stats, started, resultErr) }()
 	e.timer.Stop()
 	e.mu.Lock()
 	e.revoked = true

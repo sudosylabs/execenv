@@ -3,6 +3,7 @@ package isolated
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/agent"
@@ -74,7 +75,9 @@ func (e *environment) Observe(ctx context.Context, request execenv.ObserveReques
 			if err != nil {
 				return err
 			}
+			started := time.Now()
 			page, err = client.Observe(ctx, request.Fence, request.After, request.Limit)
+			e.host.metrics.Observation(&e.stats, started, page, err)
 			return err
 		})
 		return page, err
@@ -86,7 +89,7 @@ func (e *environment) AcknowledgeObservations(ctx context.Context, fence execenv
 		if err != nil {
 			return err
 		}
-		return client.AcknowledgeObservations(ctx, fence, through)
+		return e.stats.Acknowledge(through, client.AcknowledgeObservations(ctx, fence, through))
 	})
 }
 func (e *environment) OpenObservationContent(ctx context.Context, fence execenv.ProjectionFence, reference execenv.ContentReference) (io.ReadCloser, error) {

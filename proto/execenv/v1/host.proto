@@ -153,6 +153,27 @@ message Report {
   Resources grant_max = 13;
   // templates are the saved machines grants start from instead of booting.
   repeated TemplateStatus templates = 14;
+  OperationalStats operations = 15;
+}
+
+// Cumulative counters for the host process. Durations are nanoseconds.
+// The last two fields are gauges over currently held grants.
+message OperationalStats {
+  uint64 transitions = 1;
+  uint64 unconfirmed_transitions = 2;
+  uint64 transition_nanos = 3;
+  uint64 cleanup_attempts = 4;
+  uint64 cleanup_retries = 5;
+  uint64 cleanup_failures = 6;
+  uint64 cleanup_nanos = 7;
+  uint64 capacity_refusals = 8;
+  uint64 refused_admission_nanos = 9;
+  uint64 recorder_read_failures = 10;
+  uint64 recorder_read_nanos = 11;
+  uint64 observation_scans = 12;
+  uint64 observation_scan_nanos = 13;
+  uint64 pending_observations = 14;
+  uint64 unconfirmed_grants = 15;
 }
 
 message TemplateStatus {

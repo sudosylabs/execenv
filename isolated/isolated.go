@@ -15,6 +15,7 @@ import (
 	"github.com/sudosylabs/execenv/internal/capacity"
 	"github.com/sudosylabs/execenv/internal/control"
 	"github.com/sudosylabs/execenv/internal/grants"
+	"github.com/sudosylabs/execenv/internal/hoststats"
 	"github.com/sudosylabs/execenv/internal/lifetime"
 	"github.com/sudosylabs/execenv/internal/procs"
 	"github.com/sudosylabs/execenv/internal/seed"
@@ -83,6 +84,7 @@ type Config struct {
 
 // Host occupies grants as isolated microVMs.
 type Host struct {
+	metrics hoststats.Counters
 	mu      sync.Mutex
 	cfg     Config
 	images  map[execenv.Image]*imageRecord
@@ -287,6 +289,12 @@ func (h *Host) Ready(ctx context.Context) (execenv.Report, error) {
 	images := h.snapshotImages()
 	held := len(h.pending) + len(h.grants) - h.retainedLossesLocked()
 	lost, draining := h.lostCount, h.draining
+	stats := h.metrics.Snapshot()
+	for _, e := range h.grants {
+		r, _ := e.control.Peek()
+		e.stats.AddTo(&stats, r)
+	}
+
 	h.mu.Unlock()
 	if usable && draining {
 		usable, reason = false, execenv.ReasonDraining
@@ -297,13 +305,15 @@ func (h *Host) Ready(ctx context.Context) (execenv.Report, error) {
 	if len(h.cfg.Allow) > 0 {
 		networks = append(networks, execenv.NetworkAllowlist)
 	}
-	report := execenv.Report{Usable: usable, Reason: reason, Images: verifiedIDs(images), Networks: networks, Grants: held, Lost: lost, Release: execenv.Release, Isolation: execenv.IsolationVM, Templates: h.templates.status()}
+	report := execenv.Report{Operations: stats, Usable: usable, Reason: reason, Images: verifiedIDs(images), Networks: networks, Grants: held, Lost: lost, Release: execenv.Release, Isolation: execenv.IsolationVM, Templates: h.templates.status()}
 	h.pool.Fill(&report)
 	return report, nil
 }
 
 // Ensure starts a microVM for a new grant or returns the existing occupancy.
-func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, error) {
+func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (_ execenv.Env, resultErr error) {
+	started := time.Now()
+	defer func() { h.metrics.Admission(started, resultErr) }()
 	if err := ctx.Err(); err != nil {
 		return nil, execenv.Error("ensure", err)
 	}
@@ -377,6 +387,7 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 	treeDir := filepath.Join(h.cfg.WorkDir, "grants", string(spec.ID), workspaceName)
 	dests := append([]string(nil), h.cfg.Allow...)
 	h.mu.Unlock()
+	ctl.Track(&h.metrics)
 	ctl.OnChange(h.hub.Poke)
 	env := &environment{
 		gone:    make(chan struct{}),

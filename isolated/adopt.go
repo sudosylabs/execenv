@@ -278,6 +278,7 @@ func (h *Host) rememberAdopted(env *environment) {
 		env.public = lifetime.Watch(env, env.timer)
 	}
 	h.grants[env.id] = env
+	env.control.Track(&h.metrics)
 	env.control.OnChange(h.hub.Poke)
 	h.hub.Poke()
 }
