@@ -7,6 +7,7 @@ import (
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/execenvtest"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 )
 
@@ -62,7 +63,7 @@ func (a *floodAttachment) Close() error {
 // An attachment nobody reads fills only its own stream window: calls and
 // other attachments on the same connection keep moving.
 func TestUnreadAttachmentDelaysNoOtherStreamOrCall(t *testing.T) {
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(2)})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(2)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,10 @@ import (
 
 // PutSeed unpacks a seed into the host's seed directory.
 func (h *Host) PutSeed(ctx context.Context, digest string, archive io.Reader) (execenv.Seed, error) {
+	if !h.beginSeed() {
+		return execenv.Seed{}, execenv.ErrClosed
+	}
+	defer h.seedOps.Done()
 	if err := ctx.Err(); err != nil {
 		return execenv.Seed{}, execenv.Error("put_seed", err)
 	}
@@ -21,6 +25,10 @@ func (h *Host) PutSeed(ctx context.Context, digest string, archive io.Reader) (e
 }
 
 func (h *Host) Seeds(ctx context.Context) ([]execenv.Seed, error) {
+	if !h.beginSeed() {
+		return nil, execenv.ErrClosed
+	}
+	defer h.seedOps.Done()
 	if err := ctx.Err(); err != nil {
 		return nil, execenv.Error("seeds", err)
 	}
@@ -28,6 +36,10 @@ func (h *Host) Seeds(ctx context.Context) ([]execenv.Seed, error) {
 }
 
 func (h *Host) DeleteSeed(ctx context.Context, digest string) error {
+	if !h.beginSeed() {
+		return execenv.ErrClosed
+	}
+	defer h.seedOps.Done()
 	if err := ctx.Err(); err != nil {
 		return execenv.Error("delete_seed", err)
 	}

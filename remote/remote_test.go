@@ -11,6 +11,7 @@ import (
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/execenvtest"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 	"github.com/sudosylabs/execenv/remote"
 )
@@ -18,7 +19,7 @@ import (
 func TestConformance(t *testing.T) {
 	execenvtest.Run(t, func(t *testing.T, cfg execenvtest.Config) execenv.Host {
 		t.Helper()
-		inner, err := memory.New(memory.Config{
+		inner, err := testhost.New(t, memory.Config{
 			Images:   []execenv.Image{"default", "alt"},
 			Capacity: execenv.DefaultGrant.Times(2),
 		})
@@ -30,7 +31,7 @@ func TestConformance(t *testing.T) {
 }
 
 func TestPartialInputRangeCrossesTheWire(t *testing.T) {
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ func (e shortInputEnv) WriteInput(ctx context.Context, fence execenv.ProjectionF
 func TestLossConformance(t *testing.T) {
 	execenvtest.RunLoss(t, func(t *testing.T) execenvtest.Lossy {
 		t.Helper()
-		inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(2)})
+		inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(2)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,7 +95,7 @@ func TestLossConformance(t *testing.T) {
 }
 
 func TestDrainingCrossesTheWire(t *testing.T) {
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(2)})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(2)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +157,7 @@ func TestReadyReportsRelease(t *testing.T) {
 }
 
 func TestOperationTimeoutCancelsHostCall(t *testing.T) {
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +194,7 @@ func TestOperationTimeoutCancelsHostCall(t *testing.T) {
 }
 
 func TestDifferentGrantsDoNotBlockEachOther(t *testing.T) {
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(2)})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(2)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +224,7 @@ func TestDifferentGrantsDoNotBlockEachOther(t *testing.T) {
 }
 
 func TestObservationsReplayAcrossRemoteReconnect(t *testing.T) {
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(1)})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +319,7 @@ func running(t *testing.T, env execenv.Env) execenv.ProjectionFence {
 
 func startLoopback(t *testing.T) execenv.Host {
 	t.Helper()
-	inner, err := memory.New(memory.Config{
+	inner, err := testhost.New(t, memory.Config{
 		Images:   []execenv.Image{"default", "alt"},
 		Capacity: execenv.DefaultGrant.Times(2),
 	})
@@ -391,7 +392,7 @@ type blockingEnv struct {
 // An observation wait longer than either side's operation timeout is not
 // cut short by it: the wait is added to the cap on both sides.
 func TestObserveWaitOutlastsTheOperationTimeout(t *testing.T) {
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(1)})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +440,7 @@ func (e blockingEnv) ControlStatus(ctx context.Context) (execenv.ControlReceipt,
 }
 
 func TestPortConformance(t *testing.T) {
-	host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
+	host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +448,7 @@ func TestPortConformance(t *testing.T) {
 }
 
 func TestListeningPortsConformance(t *testing.T) {
-	host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
+	host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +456,7 @@ func TestListeningPortsConformance(t *testing.T) {
 }
 
 func TestPortLimitsConformance(t *testing.T) {
-	host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
+	host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
 	if err != nil {
 		t.Fatal(err)
 	}

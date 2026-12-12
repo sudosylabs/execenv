@@ -11,11 +11,12 @@ import (
 	"testing"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 )
 
 func TestRemoteSemanticReplayAndImmutableStreamingContent(t *testing.T) {
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func TestRemoteSemanticReplayAndImmutableStreamingContent(t *testing.T) {
 }
 
 func TestRemoteInitialProjectionRetainsLargeSnapshot(t *testing.T) {
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}})
 	if err != nil {
 		t.Fatal(err)
 	}

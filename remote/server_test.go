@@ -7,12 +7,13 @@ import (
 	"testing"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 	"github.com/sudosylabs/execenv/remote"
 )
 
 func TestServeRejectsUnsafeConfiguration(t *testing.T) {
-	inner, err := memory.New(memory.Config{})
+	inner, err := testhost.New(t, memory.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,6 +56,10 @@ type Host struct {
 	pool     *capacity.Pool
 	unusable bool
 	workDir  string
+	owned    bool
+	closed   bool
+	closeMu  sync.Mutex
+	seedOps  sync.WaitGroup
 	seeds    *seed.Store
 	grants   map[execenv.ID]*environment
 	// lost holds grants whose environment ended without a revoke until the
@@ -111,24 +115,27 @@ func New(cfg Config) (*Host, error) {
 	if err != nil {
 		return nil, execenv.Error("memory", err)
 	}
-	seedDir := filepath.Join(cfg.WorkDir, "seeds")
-	if cfg.WorkDir == "" {
-		if seedDir, err = os.MkdirTemp("", "execenv-seeds-"); err != nil {
+	owned := cfg.WorkDir == ""
+	if owned {
+		if cfg.WorkDir, err = os.MkdirTemp("", "execenv-memory-"); err != nil {
 			return nil, execenv.Error("memory", err)
 		}
 	}
-	seeds, err := seed.Open(seedDir, seed.Budget{})
+	seeds, err := seed.Open(filepath.Join(cfg.WorkDir, "seeds"), seed.Budget{})
 	if err != nil {
+		if owned {
+			_ = os.RemoveAll(cfg.WorkDir)
+		}
 		return nil, execenv.Error("memory", err)
 	}
 	h := &Host{
 		images:   append([]execenv.Image(nil), cfg.Images...),
 		pool:     pool,
 		unusable: cfg.Unusable,
-		workDir:  cfg.WorkDir,
-		seeds:    seeds,
-		grants:   make(map[execenv.ID]*environment),
-		lost:     make(map[execenv.ID]*environment),
+		workDir:  cfg.WorkDir, owned: owned,
+		seeds:  seeds,
+		grants: make(map[execenv.ID]*environment),
+		lost:   make(map[execenv.ID]*environment),
 	}
 	h.hub = grants.New(h.grantSnapshot)
 	return h, nil
@@ -198,7 +205,7 @@ func (h *Host) Ready(ctx context.Context) (execenv.Report, error) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	usable, reason := !h.unusable, ""
+	usable, reason := !h.unusable && !h.closed, ""
 	switch {
 	case !usable:
 		reason = execenv.ReasonUnavailable
@@ -231,6 +238,9 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 	spec.Labels = maps.Clone(spec.Labels)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closed {
+		return nil, execenv.Error("ensure", execenv.ErrClosed)
+	}
 	if h.unusable {
 		return nil, execenv.Error("ensure", execenv.ErrUnavailable)
 	}
@@ -295,6 +305,7 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 	env.dirty.touch()
 	env.journal.Watch(env.dirty)
 	if env.files, err = files.New(workspace, filepath.Join(grantDir, "staging")); err != nil {
+		env.journal.Close()
 		_ = os.RemoveAll(grantDir)
 		h.pool.Release(spec.ID)
 		return nil, execenv.Error("ensure", execenv.ErrUnavailable)
@@ -521,6 +532,45 @@ func (e *environment) stop(cause error) error {
 	e.journalMu.Lock()
 	e.journal.Close()
 	e.journalMu.Unlock()
-	_ = os.RemoveAll(e.grantDir)
-	return nil
+	return os.RemoveAll(e.grantDir)
+}
+
+// Close refuses new work, retires every grant and removes automatically
+// allocated storage. An explicit WorkDir and its seeds belong to the caller.
+// It is safe to repeat Close, including after a cleanup error.
+func (h *Host) Close() error {
+	h.closeMu.Lock()
+	defer h.closeMu.Unlock()
+	h.mu.Lock()
+	h.closed = true
+	envs := make([]*environment, 0, len(h.grants)+len(h.lost))
+	for _, e := range h.grants {
+		envs = append(envs, e)
+	}
+	for _, e := range h.lost {
+		envs = append(envs, e)
+	}
+	h.mu.Unlock()
+	var result error
+	for _, e := range envs {
+		result = errors.Join(result, h.revokeExact(context.Background(), e))
+	}
+	h.seedOps.Wait()
+	if result == nil && h.owned {
+		result = os.RemoveAll(h.workDir)
+		if result == nil {
+			h.owned = false
+		}
+	}
+	return result
+}
+
+func (h *Host) beginSeed() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.seedOps.Add(1)
+	return true
 }

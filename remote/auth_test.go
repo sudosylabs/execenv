@@ -12,13 +12,14 @@ import (
 	"github.com/sudosylabs/execenv"
 	execenvv1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
 	"github.com/sudosylabs/execenv/internal/gen/execenv/v1/execenvv1connect"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/internal/wire"
 	"github.com/sudosylabs/execenv/memory"
 )
 
 func serveToken(t *testing.T, token string) string {
 	t.Helper()
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(1)})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestHelloRefusesAFeatureTheHostDoesNotOffer(t *testing.T) {
 }
 
 func TestAuthTimeoutClosesSilentConnection(t *testing.T) {
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}})
 	if err != nil {
 		t.Fatal(err)
 	}

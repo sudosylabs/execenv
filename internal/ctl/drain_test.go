@@ -17,6 +17,7 @@ import (
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/daemon"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 )
 
@@ -56,7 +57,7 @@ func TestRestartVerdict(t *testing.T) {
 // short enough to bind.
 func liveDaemon(t *testing.T, opts Options) *memory.Host {
 	t.Helper()
-	host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(4)})
+	host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(4)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +329,7 @@ func (h durableHost) DurableGrants() bool { return true }
 func TestRemovalChecksActualDurableGrants(t *testing.T) {
 	t.Parallel()
 	opts := bootstrappedWithFixture(t, t.TempDir())
-	host, err := memory.New(memory.Config{Images: []execenv.Image{"fixture"}, Capacity: execenv.DefaultGrant})
+	host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"fixture"}, Capacity: execenv.DefaultGrant})
 	if err != nil {
 		t.Fatal(err)
 	}
