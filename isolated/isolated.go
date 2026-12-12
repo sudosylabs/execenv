@@ -226,12 +226,6 @@ func (h *Host) ImagesInUse() []execenv.Image {
 			out = append(out, env.spec.Image)
 		}
 	}
-	for _, call := range h.pending {
-		if !seen[call.spec.Image] {
-			seen[call.spec.Image] = true
-			out = append(out, call.spec.Image)
-		}
-	}
 	for _, pending := range h.pending {
 		if image := pending.spec.Image; !seen[image] {
 			seen[image] = true
