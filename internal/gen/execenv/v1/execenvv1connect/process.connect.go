@@ -75,6 +75,9 @@ type ProcessServiceClient interface {
 	// a caller knows the attachment stands before any output. An error ends
 	// it once the grant has ended.
 	AttachProcess(context.Context, *connect.Request[v1.AttachProcessRequest]) (*connect.ServerStreamForClient[v1.OutputEvent], error)
+	// On failure, decimal Execenv-Input-From and Execenv-Input-Offset
+	// metadata carry the accepted half-open range when known. A missing
+	// range is uncertain. Retry the original bytes at their original offset.
 	WriteInput(context.Context, *connect.Request[v1.WriteInputRequest]) (*connect.Response[v1.WriteInputResponse], error)
 	CloseInput(context.Context, *connect.Request[v1.CloseInputRequest]) (*connect.Response[v1.CloseInputResponse], error)
 	ResizeProcess(context.Context, *connect.Request[v1.ResizeProcessRequest]) (*connect.Response[v1.ResizeProcessResponse], error)
@@ -233,6 +236,9 @@ type ProcessServiceHandler interface {
 	// a caller knows the attachment stands before any output. An error ends
 	// it once the grant has ended.
 	AttachProcess(context.Context, *connect.Request[v1.AttachProcessRequest], *connect.ServerStream[v1.OutputEvent]) error
+	// On failure, decimal Execenv-Input-From and Execenv-Input-Offset
+	// metadata carry the accepted half-open range when known. A missing
+	// range is uncertain. Retry the original bytes at their original offset.
 	WriteInput(context.Context, *connect.Request[v1.WriteInputRequest]) (*connect.Response[v1.WriteInputResponse], error)
 	CloseInput(context.Context, *connect.Request[v1.CloseInputRequest]) (*connect.Response[v1.CloseInputResponse], error)
 	ResizeProcess(context.Context, *connect.Request[v1.ResizeProcessRequest]) (*connect.Response[v1.ResizeProcessResponse], error)

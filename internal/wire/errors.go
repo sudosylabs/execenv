@@ -124,6 +124,13 @@ func HostError(op string, err error) error {
 		}
 	}
 	switch cerr.Code() {
+	case connect.CodeResourceExhausted:
+		// Oversized port frames are protocol faults on an established
+		// connection, including invalid opening acknowledgements.
+		if op == "connect_port" || op == "dial_port" {
+			return execenv.Error(op, execenv.ErrConnection)
+		}
+		return execenv.Error(op, execenv.ErrTooLarge)
 	case connect.CodeCanceled:
 		return execenv.Error(op, context.Canceled)
 	case connect.CodeDeadlineExceeded:

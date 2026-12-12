@@ -250,12 +250,7 @@ func Serve(ctx context.Context, conn net.Conn, cfg Config) error {
 func (s *server) serveLink(ctx context.Context, conn net.Conn, handler guestv1connect.AgentServiceHandler) {
 	link := watch(conn)
 	mux := http.NewServeMux()
-	mux.Handle(guestv1connect.NewAgentServiceHandler(handler, connect.WithConditionalHandlerOptions(func(spec connect.Spec) []connect.HandlerOption {
-		if spec.Procedure == guestv1connect.AgentServiceDialPortProcedure {
-			return []connect.HandlerOption{connect.WithReadMaxBytes(wire.MaxPortMessage)}
-		}
-		return nil
-	})))
+	mux.Handle(guestv1connect.NewAgentServiceHandler(handler, wire.Limits()))
 	// Output has one reader per process. Finish the old link's readers
 	// before a replacement link can attach at its saved offsets.
 	var output sync.RWMutex

@@ -20,6 +20,9 @@ service ProcessService {
   // a caller knows the attachment stands before any output. An error ends
   // it once the grant has ended.
   rpc AttachProcess(AttachProcessRequest) returns (stream OutputEvent);
+  // On failure, decimal Execenv-Input-From and Execenv-Input-Offset
+  // metadata carry the accepted half-open range when known. A missing
+  // range is uncertain. Retry the original bytes at their original offset.
   rpc WriteInput(WriteInputRequest) returns (WriteInputResponse);
   rpc CloseInput(CloseInputRequest) returns (CloseInputResponse);
   rpc ResizeProcess(ResizeProcessRequest) returns (ResizeProcessResponse);

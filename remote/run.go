@@ -116,6 +116,9 @@ func (h *server) WriteInput(ctx context.Context, req *connect.Request[execenvv1.
 	if err != nil {
 		return nil, wire.Error(err)
 	}
+	if len(req.Msg.GetData()) > wire.MaxInput {
+		return nil, wire.Error(execenv.ErrTooLarge)
+	}
 	written, err := env.WriteInput(ctx, fence, req.Msg.GetTag(), req.Msg.GetOffset(), req.Msg.GetData())
 	if err != nil {
 		// Keep any accepted bytes attributable even when the write failed.
@@ -429,6 +432,31 @@ func (e *remoteEnv) WriteInput(ctx context.Context, fence execenv.ProjectionFenc
 	}
 	ctx, cancel := e.client.call(ctx)
 	defer cancel()
+	var total execenv.InputWrite
+	for {
+		n := min(len(data), wire.MaxInput)
+		r, err := e.writePart(ctx, fence, tag, offset, data[:n])
+		if total.From == total.To {
+			total = r
+		} else if total.To == r.From {
+			total.To = r.To
+		} else if err == nil {
+			return total, execenv.ErrConflict
+		}
+		if err != nil || n == len(data) {
+			return total, err
+		}
+		if r.To < offset || r.To-offset < uint64(n) {
+			return total, execenv.ErrUnavailable
+		}
+		data = data[min(uint64(len(data)), r.To-offset):]
+		offset = r.To
+		if len(data) == 0 {
+			return total, nil
+		}
+	}
+}
+func (e *remoteEnv) writePart(ctx context.Context, fence execenv.ProjectionFence, tag string, offset uint64, data []byte) (execenv.InputWrite, error) {
 	resp, err := e.client.procs.WriteInput(ctx, connect.NewRequest(&execenvv1.WriteInputRequest{Fence: wire.FenceTo(fence), Tag: tag, Offset: offset, Data: data}))
 	if err != nil {
 		var cerr *connect.Error

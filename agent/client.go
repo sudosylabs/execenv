@@ -47,7 +47,7 @@ func NewClient(conn net.Conn) *Client {
 	c := &Client{
 		link:      link,
 		transport: transport,
-		agent:     guestv1connect.NewAgentServiceClient(httpClient, linkBase),
+		agent:     guestv1connect.NewAgentServiceClient(httpClient, linkBase, connect.WithReadMaxBytes(wire.MaxReply)),
 		ports:     guestv1connect.NewAgentServiceClient(httpClient, linkBase, connect.WithReadMaxBytes(wire.MaxPortMessage)),
 		ctx:       ctx,
 		cancel:    cancel,

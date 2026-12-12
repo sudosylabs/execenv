@@ -83,12 +83,12 @@ func Serve(ctx context.Context, ln net.Listener, inner execenv.Host, cfg ServerC
 	defer close(done)
 	h := &server{inner: inner, cfg: cfg, envs: make(map[execenv.ID]execenv.Env), done: done}
 	mux := http.NewServeMux()
-	options := connect.WithInterceptors(timeoutInterceptor{operationTimeoutOrDefault(cfg.OperationTimeout)})
+	options := connect.WithHandlerOptions(wire.Limits(), connect.WithInterceptors(timeoutInterceptor{operationTimeoutOrDefault(cfg.OperationTimeout)}))
 	mux.Handle(execenvv1connect.NewHostServiceHandler(h, options))
 	mux.Handle(execenvv1connect.NewControlServiceHandler(h, options))
 	mux.Handle(execenvv1connect.NewJournalServiceHandler(h, options))
 	mux.Handle(execenvv1connect.NewProcessServiceHandler(h, options))
-	mux.Handle(execenvv1connect.NewPortServiceHandler(h, options, connect.WithReadMaxBytes(wire.MaxPortMessage)))
+	mux.Handle(execenvv1connect.NewPortServiceHandler(h, options))
 	mux.Handle(execenvv1connect.NewProcessLogServiceHandler(h, options))
 	mux.Handle(execenvv1connect.NewFileServiceHandler(h, options))
 

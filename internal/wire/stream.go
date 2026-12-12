@@ -56,6 +56,17 @@ func (r *ChunkReader) Read(p []byte) (int, error) {
 			return 0, r.err
 		}
 		chunk, ok, err := r.Next()
+		if connect.CodeOf(err) == connect.CodeResourceExhausted {
+			err = execenv.ErrTooLarge
+		}
+		if ok && len(chunk) > ChunkSize {
+			err = execenv.ErrTooLarge
+			ok = false
+		}
+		if ok && len(chunk) == 0 {
+			err = execenv.ErrInvalid
+			ok = false
+		}
 		if !ok {
 			if err == nil {
 				err = io.EOF
@@ -114,6 +125,10 @@ func (r *StreamReader) Read(p []byte) (int, error) {
 			continue
 		}
 		r.pending = r.Stream.Msg().GetData()
+		if len(r.pending) > ChunkSize {
+			r.pending = nil
+			r.err = execenv.ErrTooLarge
+		}
 	}
 	n := copy(p, r.pending)
 	r.pending = r.pending[n:]
@@ -134,6 +149,11 @@ func (r *StreamReader) Prime() error {
 		return nil
 	}
 	r.pending = r.Stream.Msg().GetData()
+	if len(r.pending) > ChunkSize {
+		r.pending = nil
+		r.err = execenv.ErrTooLarge
+		return r.err
+	}
 	return nil
 }
 
@@ -204,6 +224,10 @@ func (r *ContentReader) fill() error {
 			continue
 		}
 		data := r.stream.Msg().GetData()
+		if len(data) > ChunkSize {
+			r.err = execenv.ErrTooLarge
+			continue
+		}
 		r.size += int64(len(data))
 		if r.size > r.ref.Size {
 			r.err = execenv.ErrUnavailable
