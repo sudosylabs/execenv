@@ -68,7 +68,7 @@ func (s *testShell) expect(marker string) {
 	for !strings.Contains(s.seen.String(), marker) {
 		out, err := s.a.Next(ctx)
 		if err != nil {
-			s.t.Fatalf("waiting for %q: %v (saw %q)", marker, err, s.seen.String())
+			s.t.Fatalf("waiting for marker after %d bytes: %v", s.seen.Len(), err)
 		}
 		s.seen.Write(out.Data)
 	}
@@ -363,9 +363,12 @@ func TestShellHomeIsScratchOutsideProjectedTree(t *testing.T) {
 	cli := agent.NewClient(host)
 	fence := initialize(t, cli)
 	sh := startShell(t, cli)
-	if err := sh.typeLine("mkdir -p \"$HOME/.cache\" && echo cached > \"$HOME/.cache/x\" && printf '%s\\n%s\\n' \"$HOME\" \"$(pwd -P)\" > where.txt"); err != nil {
+	if err := sh.typeLine("mkdir -p \"$HOME/.cache\" && echo cached > \"$HOME/.cache/x\" && printf '%s\\n%s\\n' \"$HOME\" \"$(pwd -P)\" > where.txt && printf 'where%s\\n' '-ready'"); err != nil {
 		t.Fatal(err)
 	}
+	// The shell can write the two lines separately. Wait until it closed
+	// the file before invoking the test's quiescent observation barrier.
+	sh.expect("where-ready")
 	waitObservation(t, cli, fence, execenv.ObservationCreateFile, "where.txt")
 	body := strings.Split(strings.TrimSpace(string(waitFile(t, filepath.Join(home, "where.txt")))), "\n")
 	realHome, _ := filepath.EvalSymlinks(home)
