@@ -133,10 +133,15 @@ func (s *shell) Resize(ctx context.Context, win execenv.Window) error {
 }
 
 func (s *shell) Close() error {
+	return s.closeWithSignal(1)
+}
+
+func (s *shell) closeWithSignal(signal int) error {
 	s.mu.Lock()
 	if !s.closed && !s.exited {
 		s.ended = time.Now()
-		s.log.killed(s.pid, 1)
+		s.signal = signal
+		s.log.killed(s.pid, s.signal)
 	}
 	s.closed = true
 	s.cond.Broadcast()
