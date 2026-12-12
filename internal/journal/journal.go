@@ -37,6 +37,7 @@ type Barrier interface {
 // An uncertain disk mutation poisons the barrier until guest teardown.
 type Journal struct {
 	home     string
+	files    *files.FS
 	store    *content.Store
 	barrier  Barrier
 	state    *projection.State
@@ -54,6 +55,37 @@ type Journal struct {
 // own, when set, hands every projected path to the workload's user.
 func New(home string, store *content.Store, barrier Barrier, own func(string) error) *Journal {
 	return &Journal{home: home, store: store, barrier: barrier, state: projection.New(), own: own}
+}
+
+// ShareFiles makes plain reads and publication mutually exclusive with
+// projection commits. Both use the workspace path on the staging mount.
+func (j *Journal) ShareFiles(f *files.FS) {
+	j.files = f
+	j.home = f.Home()
+}
+
+func (j *Journal) project(ctx context.Context, effect func() error) error {
+	if j.files == nil {
+		return j.barrier.Stopped(ctx, effect)
+	}
+	return j.files.Exclusive(func() error { return j.barrier.Stopped(ctx, effect) })
+}
+
+// Stopped runs a plain file commit under the workload barrier. Ordinary
+// conflicts leave the disk intact. A failed rollback poisons the barrier.
+func (j *Journal) Stopped(ctx context.Context, effect func() error) error {
+	var result error
+	err := j.barrier.Stopped(ctx, func() error {
+		result = effect()
+		if errors.Is(result, files.ErrUncertain) {
+			return result
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return result
 }
 
 // Receive stores a body. It needs no lock: Upload then registers it.
@@ -145,7 +177,7 @@ func (j *Journal) Initialize(ctx context.Context, request execenv.ProjectionInit
 	}
 	var receipt execenv.ProjectionReceipt
 	var resultErr error
-	err := j.barrier.Stopped(ctx, func() error {
+	err := j.project(ctx, func() error {
 		touched := false
 		receipt, resultErr = j.state.Initialize(request, func(snapshot tree.Tree) error {
 			// The workspace is empty, or holds the grant's seed.
@@ -196,7 +228,7 @@ func (j *Journal) Apply(ctx context.Context, request execenv.ProjectionApply) (e
 	}
 	var receipt execenv.ProjectionReceipt
 	var resultErr error
-	err := j.barrier.Stopped(ctx, func() error {
+	err := j.project(ctx, func() error {
 		if !j.state.Initialized() {
 			resultErr = execenv.ErrConflict
 			return nil

@@ -3,11 +3,13 @@ package files
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/archive"
@@ -87,5 +89,126 @@ func TestOpenRegularChecksFileIdentity(t *testing.T) {
 	}
 	if !errors.Is(err, execenv.ErrConflict) {
 		t.Fatalf("changed file identity: %v", err)
+	}
+}
+
+func newWorkspace(t *testing.T) *FS {
+	t.Helper()
+	f, err := New(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestWriteChecksLatestDestination(t *testing.T) {
+	f := newWorkspace(t)
+	for _, absent := range []bool{false, true} {
+		name := fmt.Sprintf("file-%t", absent)
+		want := execenv.ExpectAbsent
+		if !absent {
+			original, err := f.WriteFile(name, strings.NewReader("old"), execenv.WriteOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = original.SHA256
+		}
+		full := filepath.Join(f.home, name)
+		f.Own = func(*os.Root, string) error { return os.WriteFile(full, []byte("late"), 0600) }
+		_, err := f.WriteFile(name, strings.NewReader("new"), execenv.WriteOptions{ExpectedSHA256: want})
+		if !errors.Is(err, execenv.ErrConflict) {
+			t.Fatalf("absent %t: %v", absent, err)
+		}
+		data, err := os.ReadFile(full)
+		if err != nil || string(data) != "late" {
+			t.Fatalf("late data lost: %v", err)
+		}
+	}
+}
+
+func makeArchive(t *testing.T, names ...string) io.Reader {
+	t.Helper()
+	var buf bytes.Buffer
+	w, err := archive.NewWriter(&buf, archive.CodecNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if err := w.Dir(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &buf
+}
+
+func TestImportCannotReplaceNewDestination(t *testing.T) {
+	f := newWorkspace(t)
+	f.Own = func(*os.Root, string) error {
+		return os.MkdirAll(filepath.Join(f.home, "b"), 0700)
+	}
+	if err := f.Import("", makeArchive(t, "a", "b")); !errors.Is(err, execenv.ErrConflict) {
+		t.Fatalf("late import collision: %v", err)
+	}
+	if _, err := f.Stat("a", false); !errors.Is(err, execenv.ErrNotFound) {
+		t.Fatalf("partial import remained: %v", err)
+	}
+	if _, err := f.Stat("b", false); err != nil {
+		t.Fatalf("original destination lost: %v", err)
+	}
+}
+
+func TestValidateRebasedPaths(t *testing.T) {
+	f := newWorkspace(t)
+	dir := strings.Repeat("x/", execenv.MaxPathSegments-2) + "x"
+	if err := f.MakeDirectory(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.MakeDirectory("a/b", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Move("a", dir+"/a"); !errors.Is(err, execenv.ErrInvalid) {
+		t.Fatalf("overdeep move: %v", err)
+	}
+	if err := f.Import(dir, makeArchive(t, "a", "a/b")); !errors.Is(err, execenv.ErrInvalid) {
+		t.Fatalf("overdeep import: %v", err)
+	}
+	if _, err := f.Stat(dir+"/a", false); !errors.Is(err, execenv.ErrNotFound) {
+		t.Fatalf("partial destination: %v", err)
+	}
+	if _, err := f.Stat("a/b", false); err != nil {
+		t.Fatalf("source damaged: %v", err)
+	}
+}
+
+func TestTransferLocksBoundedAndExpirySkipsActive(t *testing.T) {
+	f := newWorkspace(t)
+	for i := range 1000 {
+		if _, err := f.TransferOffset(fmt.Sprintf("transfer-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(f.transfers); n != 0 {
+		t.Fatalf("%d historic locks retained", n)
+	}
+	name := f.transfer("active")
+	if err := os.WriteFile(name, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * execenv.TransferExpiry)
+	if err := os.Chtimes(name, old, old); err != nil {
+		t.Fatal(err)
+	}
+	unlock := f.lockTransfer("active")
+	f.expire()
+	unlock()
+	if _, err := os.Stat(name); err != nil {
+		t.Fatalf("active transfer removed: %v", err)
+	}
+	f.expire()
+	if _, err := os.Stat(name); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired transfer kept: %v", err)
 	}
 }

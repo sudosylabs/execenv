@@ -330,7 +330,7 @@ func (e *environment) guard(op string) error {
 	if e.revoked {
 		return execenv.Error(op, execenv.ErrRevoked)
 	}
-	if e.frozen {
+	if e.frozen || e.suspended {
 		return execenv.Error(op, execenv.ErrFrozen)
 	}
 	return nil

@@ -1,9 +1,11 @@
 package files
 
 import (
+	"errors"
 	"os"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/content"
 )
 
 func openDirectory(root *os.Root, name string) (*os.Root, error) {
@@ -39,7 +41,7 @@ func OpenRegular(root *os.Root, name string, listed os.FileInfo) (*os.File, erro
 
 // publish moves a staged entry between two already-resolved directories.
 // Neither pathname can resolve another directory after its handle was opened.
-func publish(src *os.Root, old string, dst *os.Root, newName string) error {
+func publish(src *os.Root, old string, dst *os.Root, newName string, exclusive bool) error {
 	from, err := src.Open(".")
 	if err != nil {
 		return err
@@ -50,5 +52,9 @@ func publish(src *os.Root, old string, dst *os.Root, newName string) error {
 		return err
 	}
 	defer to.Close()
-	return renameAt(from, old, to, newName)
+	err = renameAt(from, old, to, newName, exclusive)
+	if errors.Is(err, os.ErrExist) {
+		return execenv.ErrConflict
+	}
+	return content.DiskError(err)
 }
