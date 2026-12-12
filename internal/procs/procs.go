@@ -57,6 +57,7 @@ type Manager struct {
 
 	mu          sync.Mutex
 	procs       map[string]*proc
+	retired     map[*proc]struct{}
 	frozen      bool
 	ended       error
 	thawDone    chan struct{}
@@ -72,12 +73,13 @@ func New(start Starter) *Manager {
 
 // NewWithClock uses now for process deadline calculations.
 func NewWithClock(start Starter, now func() time.Time) *Manager {
-	return &Manager{start: start, now: now, procs: make(map[string]*proc)}
+	return &Manager{start: start, now: now, procs: make(map[string]*proc), retired: make(map[*proc]struct{})}
 }
 
 type proc struct {
 	m       *Manager
 	spec    execenv.ProcessSpec
+	charge  Budget
 	backend Backend
 	started time.Time
 	ended   time.Time
@@ -135,18 +137,13 @@ func (m *Manager) Start(ctx context.Context, spec execenv.ProcessSpec) (execenv.
 		m.mu.Unlock()
 		return execenv.ProcessInfo{}, execenv.ErrConflict
 	}
-	running := 0
-	for _, p := range m.procs {
-		if !p.exited {
-			running++
-		}
-	}
-	if running >= execenv.MaxProcesses {
+	charge, err := m.reserveLocked(spec, old, true)
+	if err != nil {
 		m.mu.Unlock()
-		return execenv.ProcessInfo{}, execenv.ErrBusy
+		return execenv.ProcessInfo{}, err
 	}
 	// Hold the tag while the backend starts.
-	placeholder := &proc{m: m, spec: spec, exited: false}
+	placeholder := &proc{m: m, spec: spec, charge: charge}
 	placeholder.cond = sync.NewCond(&m.mu)
 	m.procs[spec.Tag] = placeholder
 	m.mu.Unlock()
@@ -161,6 +158,11 @@ func (m *Manager) Start(ctx context.Context, spec execenv.ProcessSpec) (execenv.
 		}
 		m.mu.Unlock()
 		return execenv.ProcessInfo{}, err
+	}
+	if old != nil {
+		m.retired[old] = struct{}{}
+		old.retireLocked()
+		placeholder.charge = Reservation(spec)
 	}
 	if spec.PTY == nil && !spec.Stdin {
 		_ = backend.CloseInput()
@@ -199,6 +201,9 @@ func (m *Manager) Adopt(a Adopted, backend Backend) error {
 // AdoptContext bounds replay by the adoption context and the catch-up timeout.
 func (m *Manager) AdoptContext(ctx context.Context, a Adopted, backend Backend) error {
 	spec := a.Spec
+	if err := execenv.ValidateProcessSpec(spec); err != nil {
+		return err
+	}
 	if spec.HistoryBytes == 0 {
 		spec.HistoryBytes = execenv.DefaultHistoryBytes
 	}
@@ -213,7 +218,12 @@ func (m *Manager) AdoptContext(ctx context.Context, a Adopted, backend Backend) 
 		m.mu.Unlock()
 		return execenv.ErrConflict
 	}
-	p := &proc{m: m, spec: spec, input: a.Info.Input, exited: !a.Info.Running, exit: a.Info.Exit, ended: a.Info.Ended}
+	charge, err := m.reserveLocked(spec, nil, a.Info.Running)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	p := &proc{m: m, spec: spec, charge: charge, input: a.Info.Input, exited: !a.Info.Running, exit: a.Info.Exit, ended: a.Info.Ended}
 	if p.exited && p.ended.IsZero() {
 		// Older backends may have no retained exit timestamp.
 		p.ended = m.now()
@@ -278,6 +288,7 @@ func (p *proc) caughtUp(until map[execenv.Stream]uint64) bool {
 // arms the process's timeout and grace.
 func (p *proc) runLocked(backend Backend, started time.Time, from map[execenv.Stream]uint64, deadlines *Deadlines) {
 	p.backend = backend
+	p.spec.Argv, p.spec.Env, p.spec.Dir = nil, nil, ""
 	p.started = started
 	if actual := backend.Started(); !actual.IsZero() {
 		p.started = actual
@@ -325,6 +336,7 @@ func (p *proc) pump(name execenv.Stream, r io.Reader) {
 		if err != nil {
 			p.m.mu.Lock()
 			p.streaming--
+			p.retireLocked()
 			p.cond.Broadcast()
 			p.m.mu.Unlock()
 			return
@@ -340,6 +352,7 @@ func (p *proc) wait() {
 	p.m.mu.Lock()
 	defer p.m.mu.Unlock()
 	p.streamDone = true
+	p.retireLocked()
 	if err != nil {
 		p.streamErr = err
 		p.cond.Broadcast()
@@ -480,7 +493,7 @@ func (m *Manager) Resize(ctx context.Context, tag string, w execenv.Window) erro
 	if err != nil {
 		return err
 	}
-	if p.spec.PTY == nil {
+	if p.spec.PTY == nil || execenv.ValidateWindow(w) != nil {
 		return execenv.ErrInvalid
 	}
 	return p.backend.Resize(ctx, w)
@@ -598,6 +611,9 @@ func (m *Manager) end(cause error, signal bool) {
 		return
 	}
 	m.ended = cause
+	for p := range m.retired {
+		p.cond.Broadcast()
+	}
 	var backends []Backend
 	for _, p := range m.procs {
 		p.stopDeadlineLocked()
@@ -639,7 +655,7 @@ func (m *Manager) Attach(tag string, from map[execenv.Stream]uint64) (execenv.At
 	if p.releasing {
 		return nil, execenv.ErrBusy
 	}
-	a := &attachment{p: p, offsets: make(map[execenv.Stream]uint64), names: make([]execenv.Stream, 0, len(p.rings))}
+	a := &attachment{m: m, p: p, offsets: make(map[execenv.Stream]uint64), names: make([]execenv.Stream, 0, len(p.rings))}
 	for name, r := range p.rings {
 		at, ok := from[name]
 		if !ok {
@@ -668,6 +684,7 @@ func (m *Manager) Attach(tag string, from map[execenv.Stream]uint64) (execenv.At
 }
 
 type attachment struct {
+	m       *Manager
 	p       *proc
 	offsets map[execenv.Stream]uint64
 	names   []execenv.Stream
@@ -677,15 +694,18 @@ type attachment struct {
 }
 
 func (a *attachment) Next(ctx context.Context) (execenv.Output, error) {
-	m := a.p.m
+	m := a.m
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p := a.p
 	stop := context.AfterFunc(ctx, func() {
 		m.mu.Lock()
-		a.p.cond.Broadcast()
+		if p != nil {
+			p.cond.Broadcast()
+		}
 		m.mu.Unlock()
 	})
 	defer stop()
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	for {
 		if a.closed {
 			return execenv.Output{}, execenv.ErrClosed
@@ -726,16 +746,19 @@ func (a *attachment) Next(ctx context.Context) (execenv.Output, error) {
 }
 
 func (a *attachment) Close() error {
-	m := a.p.m
+	m := a.m
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if a.closed {
 		return nil
 	}
 	a.closed = true
-	a.p.attached--
-	a.p.armGraceLocked()
-	a.p.scheduleDeadlineLocked()
-	a.p.cond.Broadcast()
+	p := a.p
+	a.p = nil
+	p.attached--
+	p.retireLocked()
+	p.armGraceLocked()
+	p.scheduleDeadlineLocked()
+	p.cond.Broadcast()
 	return nil
 }

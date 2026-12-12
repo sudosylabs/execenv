@@ -18,6 +18,7 @@ import (
 	"github.com/sudosylabs/execenv"
 	guestv1 "github.com/sudosylabs/execenv/internal/gen/execenv/guest/v1"
 	execenvv1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
+	"github.com/sudosylabs/execenv/internal/procs"
 	"github.com/sudosylabs/execenv/internal/ring"
 	"github.com/sudosylabs/execenv/internal/screen"
 	"github.com/sudosylabs/execenv/internal/wire"
@@ -30,9 +31,9 @@ import (
 // restarts lists the processes and reads on from where the guest stands.
 
 const (
-	// guestHistory is the output each stream keeps. It covers everything
+	// guestHistory is the minimum output each stream keeps. It covers everything
 	// the guest link can hold in flight, so a broken link loses nothing.
-	guestHistory = 2 << 20
+	guestHistory = execenv.RecoveryHistoryBytes
 	// outputDrain is how long a process's output may still arrive after it
 	// exits, from children that kept its terminal or pipes open.
 	outputDrain = 200 * time.Millisecond
@@ -119,7 +120,13 @@ func (s *server) Spawn(ctx context.Context, req *connect.Request[guestv1.SpawnRe
 	if old != nil && !old.done() {
 		return nil, wire.Error(execenv.ErrConflict)
 	}
-	if s.runningLocked() >= execenv.MaxProcesses {
+	budget := procs.Reservation(spec)
+	for _, p := range s.procs {
+		if p != old {
+			budget.Add(procs.Reservation(p.spec))
+		}
+	}
+	if !budget.Fits() || s.runningLocked() >= execenv.MaxProcesses {
 		return nil, wire.Error(execenv.ErrBusy)
 	}
 	p, err := s.spawn(spec)
@@ -639,7 +646,7 @@ func (s *server) CloseFeed(_ context.Context, req *connect.Request[guestv1.Proce
 
 func (s *server) ResizeProcess(_ context.Context, req *connect.Request[guestv1.ResizeRequest]) (*connect.Response[guestv1.Empty], error) {
 	window, ok := wire.WindowFrom(req.Msg.GetWindow())
-	if !ok {
+	if !ok || execenv.ValidateWindow(window) != nil {
 		return nil, wire.Error(execenv.ErrInvalid)
 	}
 	p, err := s.live(req.Msg.GetProcess())

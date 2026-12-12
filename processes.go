@@ -2,6 +2,7 @@ package execenv
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -30,6 +31,21 @@ const (
 const (
 	// MaxProcesses is how many started processes a grant runs at once.
 	MaxProcesses = 32
+	// MaxRetainedProcesses counts both live and exited incarnations. An
+	// old incarnation with readers still attached counts after tag reuse.
+	MaxRetainedProcesses = 64
+	// MaxRetainedHistoryBytes is the per-grant output reservation. Each
+	// stream reserves at least RecoveryHistoryBytes for reconnect.
+	MaxRetainedHistoryBytes = 256 << 20
+	RecoveryHistoryBytes    = 2 << 20
+	// Each PTY reserves MaxWindowCells so an accepted resize always fits
+	// the grant's screen budget, including after process exit.
+	MaxWindowAxis          = 512
+	MaxWindowCells         = 32 << 10
+	MaxRetainedScreenCells = 1 << 20
+	// MaxProcessSpecBytes limits argv, environment and working directory.
+	MaxProcessSpecBytes  = 128 << 10
+	MaxRetainedSpecBytes = 2 << 20
 	// MaxPortConns is how many port connections a grant can hold at once.
 	MaxPortConns = 64
 	// DefaultHistoryBytes and MaxHistoryBytes bound the output kept per
@@ -179,6 +195,33 @@ type Processes interface {
 	Screen(ctx context.Context, tag string) (Screen, error)
 }
 
+// ValidateWindow applies the same default dimensions as the terminal.
+func ValidateWindow(w Window) error {
+	if w.Cols == 0 {
+		w.Cols = 80
+	}
+	if w.Rows == 0 {
+		w.Rows = 24
+	}
+	if w.Cols > MaxWindowAxis || w.Rows > MaxWindowAxis || int(w.Cols)*int(w.Rows) > MaxWindowCells {
+		return ErrInvalid
+	}
+	return nil
+}
+
+// ProcessSpecBytes counts the retained variable-sized command metadata,
+// including separators in the argument vector and environment.
+func ProcessSpecBytes(spec ProcessSpec) int {
+	n := len(spec.Dir)
+	for _, arg := range spec.Argv {
+		n += len(arg) + 1
+	}
+	for key, value := range spec.Env {
+		n += len(key) + len(value) + 2
+	}
+	return n
+}
+
 // ValidateProcessSpec refuses a spec that can never start.
 func ValidateProcessSpec(spec ProcessSpec) error {
 	if len(spec.Tag) > MaxTagBytes || validateName(spec.Tag) != nil {
@@ -187,14 +230,22 @@ func ValidateProcessSpec(spec ProcessSpec) error {
 	if len(spec.Argv) == 0 && spec.PTY == nil {
 		return ErrInvalid
 	}
-	if len(spec.Argv) > MaxProcessArgs*4 {
+	if len(spec.Argv) > MaxProcessArgs*4 || len(spec.Env) > MaxProcessArgs*4 || ProcessSpecBytes(spec) > MaxProcessSpecBytes {
 		return ErrInvalid
 	}
 	if spec.Dir != "" && ValidatePath(spec.Dir) != nil {
 		return ErrInvalid
 	}
-	for k := range spec.Env {
-		if k == "" || len(k) > 256 {
+	if spec.PTY != nil && ValidateWindow(*spec.PTY) != nil {
+		return ErrInvalid
+	}
+	for _, arg := range spec.Argv {
+		if strings.IndexByte(arg, 0) >= 0 {
+			return ErrInvalid
+		}
+	}
+	for k, v := range spec.Env {
+		if k == "" || len(k) > 256 || strings.ContainsAny(k, "=\x00") || strings.IndexByte(v, 0) >= 0 {
 			return ErrInvalid
 		}
 	}

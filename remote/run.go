@@ -144,7 +144,7 @@ func (h *server) ResizeProcess(ctx context.Context, req *connect.Request[execenv
 		return nil, wire.Error(err)
 	}
 	window, ok := wire.WindowFrom(req.Msg.GetWindow())
-	if !ok {
+	if !ok || execenv.ValidateWindow(window) != nil {
 		return nil, wire.Error(execenv.ErrInvalid)
 	}
 	if err := env.Resize(ctx, fence, req.Msg.GetTag(), window); err != nil {
@@ -454,6 +454,9 @@ func (e *remoteEnv) CloseInput(ctx context.Context, fence execenv.ProjectionFenc
 
 func (e *remoteEnv) Resize(ctx context.Context, fence execenv.ProjectionFence, tag string, w execenv.Window) error {
 	if err := e.guard(fence); err != nil {
+		return err
+	}
+	if err := execenv.ValidateWindow(w); err != nil {
 		return err
 	}
 	ctx, cancel := e.client.call(ctx)

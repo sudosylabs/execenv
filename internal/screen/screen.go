@@ -25,8 +25,14 @@ type Terminal struct {
 
 // New is a blank terminal of win's size.
 func New(win execenv.Window) *Terminal {
+	if execenv.ValidateWindow(win) != nil {
+		win = execenv.Window{}
+	}
 	win = sized(win)
 	emu := vt.NewEmulator(int(win.Cols), int(win.Rows))
+	// Only the visible screen is served. Keep the emulator's minimum
+	// scrollback instead of an independent history behind the rings.
+	emu.SetScrollbackSize(1)
 	// The emulator answers a program's queries (cursor position, device
 	// attributes) on its reader. Those answers are the real terminal's to
 	// give, so they are read and dropped; unread, they would stall Write.
@@ -55,6 +61,9 @@ func (t *Terminal) Write(p []byte) (int, error) {
 
 // Resize follows the process's terminal to a new size.
 func (t *Terminal) Resize(win execenv.Window) {
+	if execenv.ValidateWindow(win) != nil {
+		return
+	}
 	win = sized(win)
 	t.mu.Lock()
 	defer t.mu.Unlock()
