@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/execenvtest"
 	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 )
@@ -58,7 +59,7 @@ func TestRegistryForgetsOnlyTheRetiredEpoch(t *testing.T) {
 }
 
 func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
-	for _, name := range []string{"live", "lost", "fenced"} {
+	for _, name := range []string{"live", "lost", "fenced", "frozen"} {
 		lost := name == "lost"
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -108,6 +109,12 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			if name == "frozen" {
+				status.Fence.FenceRevision++
+				if _, err := env.Control(ctx, execenv.ControlRequest{Fence: status.Fence, State: execenv.ControlFrozen}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			stop()
 			for _, transport := range client.transports {
 				transport.CloseIdleConnections()
@@ -117,8 +124,16 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 			}
 			_, stopNext := serve(addr)
 			defer stopNext()
+			if name == "frozen" {
+				execenvtest.CheckClosedGate(t, env, status.Fence, execenv.ErrFrozen)
+				status.Fence.FenceRevision++
+				if _, err := env.Control(ctx, execenv.ControlRequest{Fence: status.Fence, State: execenv.ControlRunning}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			got, err := env.Process(ctx, "live")
 			if lost {
+				execenvtest.CheckClosedGate(t, env, status.Fence, execenv.ErrLost)
 				if !errors.Is(err, execenv.ErrLost) {
 					t.Fatalf("recovered process read = %v, want ErrLost", err)
 				}
@@ -137,6 +152,7 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 						t.Fatalf("synchronous status: %+v %v", got, err)
 					}
 				}
+				execenvtest.CheckClosedGate(t, env, status.Fence, execenv.ErrRevoked)
 			}
 			if err := env.Revoke(ctx); err != nil {
 				t.Fatal(err)

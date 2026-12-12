@@ -161,6 +161,7 @@ func TestRestartAdoptsAFrozenGrant(t *testing.T) {
 	if receipt, err := again.ControlStatus(t.Context()); err != nil || receipt.State != execenv.ControlFrozen || receipt.Fence != frozen {
 		t.Fatalf("ControlStatus() = %+v, %v", receipt, err)
 	}
+	execenvtest.CheckClosedGate(t, again, frozen, execenv.ErrFrozen)
 	if _, err := again.WriteInput(t.Context(), frozen, "sh", 0, []byte("x")); !errors.Is(err, execenv.ErrFrozen) {
 		t.Fatalf("WriteInput() while frozen = %v, want ErrFrozen", err)
 	}
@@ -535,6 +536,7 @@ func TestRestartPreservesLossOfTerminalEpoch(t *testing.T) {
 	if _, err := old.ControlStatus(t.Context()); !errors.Is(err, execenv.ErrLost) {
 		t.Fatalf("status: %v", err)
 	}
+	execenvtest.CheckClosedGate(t, old, f, execenv.ErrLost)
 	if err := old.MakeDirectory(t.Context(), f, "after", false); !errors.Is(err, execenv.ErrLost) {
 		t.Fatalf("write: %v", err)
 	}

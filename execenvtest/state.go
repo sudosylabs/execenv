@@ -10,9 +10,10 @@ import (
 	"github.com/sudosylabs/execenv"
 )
 
-// The same operations run against frozen, suspended, lost and revoked
-// epochs. Use well-formed requests so input validation cannot hide a gate.
-func checkClosedGate(t *testing.T, v execenv.Env, f execenv.ProjectionFence, want error) {
+// CheckClosedGate verifies the error returned by new I/O on frozen,
+// suspended, lost and revoked epochs, including after host recovery.
+// Requests are well formed so input validation cannot hide a gate.
+func CheckClosedGate(t *testing.T, v execenv.Env, f execenv.ProjectionFence, want error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

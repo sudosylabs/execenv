@@ -123,7 +123,8 @@ func startHostProcess(t *testing.T, bin, configPath, addr string) func() {
 		_ = cmd.Wait()
 	})
 	t.Cleanup(stop)
-	deadline := time.Now().Add(2 * time.Second)
+	// A restart can spend up to 30 seconds reconnecting to one guest.
+	deadline := time.Now().Add(45 * time.Second)
 	for time.Now().Before(deadline) {
 		conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
 		if err == nil {
@@ -132,6 +133,7 @@ func startHostProcess(t *testing.T, bin, configPath, addr string) func() {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	stop() // Wait for the stderr copier before inspecting its buffer.
 	t.Fatalf("host process did not listen: %s", stderr.String())
 	return stop
 }
@@ -281,9 +283,34 @@ func TestCertifyRemoteExactRevokeAfterDaemonRestart(t *testing.T) {
 	if err != nil || !after.Running || after.PID != before.PID {
 		t.Fatalf("process through original handle = %+v, %v", after, err)
 	}
+	fence.FenceRevision++
+	if _, err := env.Control(ctx, execenv.ControlRequest{Fence: fence, State: execenv.ControlFrozen}); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	t.Cleanup(revoke)
+	for {
+		r, err := env.ControlStatus(ctx)
+		if err == nil {
+			if r.Fence != fence || !r.Confirmed || r.State != execenv.ControlFrozen {
+				t.Fatal("frozen receipt changed after restart")
+			}
+			break
+		}
+		if !errors.Is(err, execenv.ErrConnection) && !errors.Is(err, execenv.ErrUnavailable) {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("reconnect frozen grant: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	execenvtest.CheckClosedGate(t, env, fence, execenv.ErrFrozen)
 	if err := env.Revoke(ctx); err != nil {
 		t.Fatal(err)
 	}
+	execenvtest.CheckClosedGate(t, env, fence, execenv.ErrRevoked)
 	if report, err := client.Ready(ctx); err != nil || report.Grants != 0 || report.MemoryBytes.Reserved != 0 || report.DiskBytes.Reserved != 0 {
 		t.Fatalf("host retained a grant after revoke: %+v, %v", report, err)
 	}

@@ -204,7 +204,7 @@ func runResources(t *testing.T, factory Factory) {
 			report, _ := host.Ready(t.Context())
 			return err == nil && len(grants) == 1 && grants[0].State == execenv.GrantSuspended && report.MemoryBytes.Reserved == 0
 		})
-		checkClosedGate(t, env, fence, execenv.ErrFrozen)
+		CheckClosedGate(t, env, fence, execenv.ErrFrozen)
 		// The suspend keeps the caller's own freeze.
 		receipt, err := env.ControlStatus(t.Context())
 		if err != nil || receipt.Fence != fence || receipt.State != execenv.ControlFrozen || !receipt.Confirmed {

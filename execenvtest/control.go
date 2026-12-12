@@ -23,7 +23,7 @@ func runControl(t *testing.T, factory Factory) {
 		if err != nil || !receipt.Confirmed || receipt.Fence != req.Fence {
 			t.Fatalf("freeze %+v %v", receipt, err)
 		}
-		checkClosedGate(t, env, req.Fence, execenv.ErrFrozen)
+		CheckClosedGate(t, env, req.Fence, execenv.ErrFrozen)
 		again, err := host.Ensure(t.Context(), spec)
 		if err != nil {
 			t.Fatal(err)
@@ -51,7 +51,7 @@ func runControl(t *testing.T, factory Factory) {
 		if replay, err := current.Control(t.Context(), req); err != nil || replay != receipt {
 			t.Fatalf("revoke replay %+v %v", replay, err)
 		}
-		checkClosedGate(t, env, req.Fence, execenv.ErrRevoked)
+		CheckClosedGate(t, env, req.Fence, execenv.ErrRevoked)
 		successor, err := host.Ensure(t.Context(), spec)
 		if err != nil {
 			t.Fatal(err)
