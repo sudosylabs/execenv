@@ -174,9 +174,14 @@ func (h *Host) buildOne(ctx context.Context, builder templateBuilder, rec templa
 		h.templates.set(rec.key(), false, "waiting for room to build")
 		return
 	}
+	release, err := h.snapshots.stage(rec.shape.MemoryBytes, true)
+	if err != nil {
+		h.pool.Release(hold)
+		h.templates.set(key, false, "waiting for snapshot storage")
+		return
+	}
 	var att *netAttach
 	var retry func(context.Context) error
-	var err error
 	if rec.net {
 		att, err = h.attach.Setup(hold, append([]string(nil), h.cfg.Allow...))
 	}
@@ -192,7 +197,11 @@ func (h *Host) buildOne(ctx context.Context, builder templateBuilder, rec templa
 			}
 			retry = nil
 		}
-		return att.close()
+		if err := att.close(); err != nil {
+			return err
+		}
+		release()
+		return nil
 	}
 	if retry != nil {
 		h.templates.cleanup[key] = cleanup

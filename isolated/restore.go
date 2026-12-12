@@ -161,6 +161,11 @@ func (p *processInstance) savePair(ctx context.Context, m *monitor, dir string, 
 	if err := m.save(ctx, filepath.Join(name, jailState), filepath.Join(name, jailMemory)); err != nil {
 		return err
 	}
+	if state, err := os.Stat(filepath.Join(stage, jailState)); err != nil {
+		return err
+	} else if state.Size() > snapshotOverhead {
+		return execenv.ErrCapacity
+	}
 	for _, name := range []string{jailState, jailMemory} {
 		dst := filepath.Join(stage, name)
 		if err := os.Chown(dst, 0, 0); err != nil {

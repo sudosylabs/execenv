@@ -76,6 +76,9 @@ type Config struct {
 	// Zero uses the defaults of 4 GiB and 100,000 manifest entries.
 	SeedStagingBytes   int64
 	SeedStagingEntries int64
+	// SnapshotBytes bounds retained and staged snapshots, templates,
+	// grant metadata and recovery headroom. Zero selects 16 GiB.
+	SnapshotBytes int64
 }
 
 // Host occupies grants as isolated microVMs.
@@ -99,6 +102,7 @@ type Host struct {
 	draining  bool
 	lock      *hostLock
 	templates *templates
+	snapshots *snapshotBudget
 }
 
 type ensureCall struct {
@@ -157,17 +161,23 @@ func newHost(cfg Config, pool *capacity.Pool, images map[execenv.Image]*imageRec
 	if err != nil {
 		return nil, execenv.Error("isolated", err)
 	}
+	snapshots, err := openSnapshotBudget(cfg.WorkDir, cfg.SnapshotBytes)
+	if err != nil {
+		_ = lock.Close()
+		return nil, execenv.Error("isolated", err)
+	}
 	h := &Host{
-		cfg:     cfg,
-		images:  images,
-		pool:    pool,
-		probe:   probe,
-		launch:  launch,
-		attach:  attach,
-		grants:  make(map[execenv.ID]*environment),
-		pending: make(map[execenv.ID]*ensureCall),
-		lost:    make(map[execenv.ID]*environment),
-		lock:    lock,
+		snapshots: snapshots,
+		cfg:       cfg,
+		images:    images,
+		pool:      pool,
+		probe:     probe,
+		launch:    launch,
+		attach:    attach,
+		grants:    make(map[execenv.ID]*environment),
+		pending:   make(map[execenv.ID]*ensureCall),
+		lost:      make(map[execenv.ID]*environment),
+		lock:      lock,
 	}
 	h.hub = grants.New(h.grantSnapshot)
 	seeds, err := seed.Open(filepath.Join(cfg.WorkDir, "seeds"), seed.Budget{Bytes: cfg.SeedStagingBytes, Entries: cfg.SeedStagingEntries})
@@ -382,7 +392,7 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 	env.public = env
 	env.procs = procs.New(env.startProcess)
 	grantDir := filepath.Dir(treeDir)
-	if err := createGrantDir(grantDir, spec.ID); err != nil {
+	if err := h.snapshots.createGrant(grantDir, spec.ID); err != nil {
 		return h.completeEnsure(call, env, err)
 	}
 	call.ownsDir = true

@@ -40,19 +40,21 @@ func (e *environment) suspend(ctx context.Context, done execenv.ControlReceipt) 
 	inst, client := e.inst, e.client
 	s, ok := inst.(saver)
 	ok = ok && !e.legacyPause
-	var deadlines map[string]procs.Deadlines
-	if ok {
-		// Save can break the link. Preserve any pending deadline before
-		// the old backend has a chance to report that it ended.
-		deadlines = e.procs.SuspendDeadlines()
-		// Saving breaks the guest link: it is detached first, so that is
-		// not taken for a loss.
-		e.client = nil
-	}
 	e.mu.Unlock()
 	if !ok {
 		return nil
 	}
+	release, err := e.host.snapshots.stage(e.spec.Resources.MemoryBytes, false)
+	if err != nil {
+		return err
+	}
+	defer release()
+	e.mu.Lock()
+	// Save can break the link. Retain the current backend until storage
+	// admission succeeds, so a refused save need not redial the guest.
+	deadlines := e.procs.SuspendDeadlines()
+	e.client = nil
+	e.mu.Unlock()
 	if err := s.Save(ctx, e.suspendDir()); err != nil {
 		e.mu.Lock()
 		e.client = client
