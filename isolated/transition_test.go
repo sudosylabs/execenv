@@ -151,63 +151,108 @@ func TestFailedManualRevokeLeavesDeadlineArmed(t *testing.T) {
 }
 
 func TestLostStopFailureKeepsDeadlineAndReservation(t *testing.T) {
-	l := &recordingLauncher{}
-	h := testHost(t, func() error { return nil }, l)
-	v, err := h.Ensure(t.Context(), execenv.Spec{ID: "kept", Image: "default"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := v.(*environment)
-	var faults faulttest.Schedule
-	faults.Fail("stop", 1, execenv.ErrUnavailable)
-	e.timer = lifetime.New(func(r lifetime.Reason) { h.expire(e, r) })
-	retried, release := make(chan struct{}), make(chan struct{})
-	var before execenv.Report
-	h.pool.Fill(&before)
-	inst := l.instance(e.id)
-	inst.mu.Lock()
-	inst.stopGate = func() error {
-		if err := faults.Hit("stop"); err != nil {
-			// Make the wall deadline due at the injected failure. The cleanup
-			// lock keeps retirement behind this attempt.
-			e.timer.Start(time.Nanosecond, 0)
-			return err
-		}
-		if faults.Count("stop") == 2 {
-			close(retried)
-			<-release
-		}
-		return nil
-	}
-	inst.mu.Unlock()
-	defer func() {
-		select {
-		case <-release:
-		default:
+	for _, tc := range []struct {
+		name       string
+		wall, idle time.Duration
+	}{
+		{"wall", time.Nanosecond, 0},
+		{"idle", 0, time.Nanosecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &recordingLauncher{}
+			h := testHost(t, func() error { return nil }, l)
+			h.cfg.Allow = []string{"192.0.2.1"}
+			spec := execenv.Spec{ID: "kept", Image: "default", Network: execenv.NetworkAllowlist}
+			v, err := h.Ensure(t.Context(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := v.(*environment)
+			var faults faulttest.Schedule
+			faults.Fail("stop", 1, execenv.ErrUnavailable)
+			finished := make(chan struct{}, 1)
+			e.timer = lifetime.New(func(r lifetime.Reason) {
+				h.expire(e, r)
+				select {
+				case finished <- struct{}{}:
+				default:
+				}
+			})
+			retried, release := make(chan struct{}), make(chan struct{})
+			var before execenv.Report
+			h.pool.Fill(&before)
+			inst := l.instance(e.id)
+			inst.mu.Lock()
+			inst.stopGate = func() error {
+				if err := faults.Hit("stop"); err != nil {
+					// Make the deadline due at the injected failure. The cleanup
+					// lock keeps retirement behind this attempt.
+					e.timer.Start(tc.wall, tc.idle)
+					return err
+				}
+				if faults.Count("stop") == 2 {
+					close(retried)
+					<-release
+				}
+				return nil
+			}
+			inst.mu.Unlock()
+			defer func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+			}()
+			h.lose(e, nil)
+			defer e.timer.Stop()
+			select {
+			case <-retried:
+			case <-time.After(3 * time.Second):
+				t.Fatal("failed stop cancelled the deadline")
+			}
+			var during execenv.Report
+			h.pool.Fill(&during)
+			if h.links.lease(e.id) == 0 || before.MemoryBytes.Reserved == 0 || before.MemoryBytes.Reserved != during.MemoryBytes.Reserved || before.DiskBytes.Reserved != during.DiskBytes.Reserved {
+				t.Error("reservation released before stop completed")
+			}
 			close(release)
-		}
-	}()
-	h.lose(e, nil)
-	defer e.timer.Stop()
-	select {
-	case <-retried:
-	case <-time.After(3 * time.Second):
-		t.Fatal("failed stop cancelled the wall deadline")
-	}
-	var during execenv.Report
-	h.pool.Fill(&during)
-	if before.MemoryBytes.Reserved == 0 || before.MemoryBytes.Reserved != during.MemoryBytes.Reserved || before.DiskBytes.Reserved != during.DiskBytes.Reserved {
-		t.Error("reservation released before stop completed")
-	}
-	close(release)
-	select {
-	case <-e.retired:
-	case <-time.After(3 * time.Second):
-		t.Fatal("retry never retired the epoch")
-	}
-	var after execenv.Report
-	h.pool.Fill(&after)
-	if after.MemoryBytes.Reserved != 0 || after.DiskBytes.Reserved != 0 || faults.Count("stop") != 2 {
-		t.Error("failed to release after successful stop")
+			select {
+			case <-finished:
+			case <-time.After(3 * time.Second):
+				t.Fatal("cleanup retry never completed")
+			}
+			var after execenv.Report
+			h.pool.Fill(&after)
+			if h.links.lease(e.id) != 0 || after.MemoryBytes.Reserved != 0 || after.DiskBytes.Reserved != 0 || faults.Count("stop") != 2 {
+				t.Error("failed to release after successful stop")
+			}
+
+			checkLost := func(host *Host) {
+				t.Helper()
+				if _, err := host.Ensure(t.Context(), spec); !errors.Is(err, execenv.ErrLost) {
+					t.Fatalf("Ensure after cleanup: %v, want ErrLost", err)
+				}
+				if _, err := host.LookupEpoch(e.id, e.Epoch()); err != nil {
+					t.Fatalf("lost epoch missing: %v", err)
+				}
+				if r, err := host.Ready(t.Context()); err != nil || r.Lost != 1 || r.Grants != 0 {
+					t.Fatalf("lost=%d grants=%d: %v", r.Lost, r.Grants, err)
+				}
+			}
+			checkLost(h)
+			// A wall callback already queued at cleanup may still run.
+			h.expire(e, lifetime.Wall)
+			checkLost(h)
+			next := restart(t, h)
+			checkLost(next)
+			if err := next.Revoke(t.Context(), e.id); err != nil {
+				t.Fatal(err)
+			}
+			replacement, err := next.Ensure(t.Context(), spec)
+			if err != nil || replacement.Epoch() == e.Epoch() {
+				t.Fatalf("expected a fresh epoch after revoke: %v", err)
+			}
+		})
 	}
 }

@@ -461,25 +461,51 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (_ execenv.Env, re
 func (h *Host) expire(env *environment, r lifetime.Reason) {
 	if r == lifetime.Wall {
 		env.control.Expire()
-		lifetime.Retire(env.retired, func(ctx context.Context) error { return h.revokeExact(ctx, env) })
+		lifetime.Retire(env.retired, func(ctx context.Context) error { return h.expireExact(ctx, env, r) })
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if r == lifetime.Idle && env.spec.IdleAction == execenv.IdleFreeze {
-		_, _ = env.control.IdleWhen(ctx, env.timer.IdleDue, func(execenv.ControlReceipt) error { return env.freeze(ctx) })
-		return
+	_ = h.expireExact(ctx, env, r)
+}
+
+// Serialize the choice of cleanup with loss and explicit revoke. A timer
+// can finish stopping a lost machine, but cannot acknowledge its loss.
+func (h *Host) expireExact(ctx context.Context, env *environment, r lifetime.Reason) error {
+	env.cleanup.Lock()
+	defer env.cleanup.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if r == lifetime.Idle && env.spec.IdleAction == execenv.IdleSuspend {
-		suspend := func(done execenv.ControlReceipt) error { return env.suspend(ctx, done) }
-		// A running grant is frozen and saved; one the caller froze is
-		// saved as it is.
-		if ran, _ := env.control.IdleWhen(ctx, env.timer.IdleDue, suspend); !ran {
-			_, _ = env.control.SuspendWhen(ctx, env.timer.IdleDue, suspend)
+	if receipt, lost := env.control.Peek(); lost {
+		h.mu.Lock()
+		pending := h.grants[env.id] == env
+		h.mu.Unlock()
+		if !pending {
+			return nil
 		}
-		return
+		err := h.cleanupLost(env, receipt)
+		h.hub.Poke()
+		return err
 	}
-	_ = h.revokeExactWhen(ctx, env, env.timer.IdleDue)
+	if r == lifetime.Wall {
+		return h.revokeLocked(ctx, env, nil)
+	}
+	switch env.spec.IdleAction {
+	case execenv.IdleFreeze:
+		_, err := env.control.IdleWhen(ctx, env.timer.IdleDue, func(execenv.ControlReceipt) error { return env.freeze(ctx) })
+		return err
+	case execenv.IdleSuspend:
+		suspend := func(done execenv.ControlReceipt) error { return env.suspend(ctx, done) }
+		// A running grant is frozen and saved. One the caller froze is saved as it is.
+		if ran, err := env.control.IdleWhen(ctx, env.timer.IdleDue, suspend); ran {
+			return err
+		}
+		_, err := env.control.SuspendWhen(ctx, env.timer.IdleDue, suspend)
+		return err
+	default:
+		return h.revokeLocked(ctx, env, env.timer.IdleDue)
+	}
 }
 
 // occupiedLocked resolves an Ensure that needs no new machine: the grant is
@@ -619,12 +645,13 @@ func (h *Host) Revoke(ctx context.Context, id execenv.ID) error {
 }
 
 func (h *Host) revokeExact(ctx context.Context, env *environment) error {
-	return h.revokeExactWhen(ctx, env, nil)
-}
-
-func (h *Host) revokeExactWhen(ctx context.Context, env *environment, eligible func() bool) error {
 	env.cleanup.Lock()
 	defer env.cleanup.Unlock()
+	return h.revokeLocked(ctx, env, nil)
+}
+
+// revokeLocked requires env.cleanup and may release the grant ID.
+func (h *Host) revokeLocked(ctx context.Context, env *environment, eligible func() bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -661,7 +688,7 @@ func (h *Host) revokeExactWhen(ctx context.Context, env *environment, eligible f
 }
 
 // lose releases an ended grant's resources and retains the lost epoch.
-// Cleanup may be retried by revoke if stopping or clearing the grant fails.
+// A deadline or explicit revoke can retry unfinished cleanup.
 func (h *Host) lose(env *environment, current func() bool) {
 	env.cleanup.Lock()
 	defer env.cleanup.Unlock()
@@ -672,25 +699,32 @@ func (h *Host) lose(env *environment, current func() bool) {
 		return
 	}
 	_, _ = env.control.Lose(context.Background(), current, func(receipt execenv.ControlReceipt) error {
-		stateErr := env.persistState(receipt, true)
-		stopErr := env.stop(execenv.ErrLost)
-		err := errors.Join(stateErr, stopErr)
-		if err == nil {
-			err = clearLostGrant(h.cfg.WorkDir, env.id)
-		}
-		h.mu.Lock()
-		h.lostCount++
-		h.lost[env.id] = env
-		if err == nil {
-			// Keep the wall retry armed until retirement succeeds. Only
-			// the lost record, with no machine or resources, survives.
-			env.timer.Stop()
-			delete(h.grants, env.id)
-			h.links.release(env.id)
-			h.pool.Release(env.id)
-		}
-		h.mu.Unlock()
-		return err
+		return h.cleanupLost(env, receipt)
 	})
 	h.hub.Poke()
+}
+
+// cleanupLost runs under env.cleanup, including on retries after a failed
+// state write. Stop even if persistence fails and retain capacity until
+// the receipt is durable and all machine resources are gone.
+func (h *Host) cleanupLost(env *environment, receipt execenv.ControlReceipt) error {
+	stateErr := env.persistState(receipt, true)
+	stopErr := env.stop(execenv.ErrLost)
+	err := errors.Join(stateErr, stopErr)
+	if err == nil {
+		err = clearLostGrant(h.cfg.WorkDir, env.id)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.lost[env.id] != env {
+		h.lostCount++
+		h.lost[env.id] = env
+	}
+	if err == nil {
+		env.timer.Stop()
+		delete(h.grants, env.id)
+		h.links.release(env.id)
+		h.pool.Release(env.id)
+	}
+	return err
 }
