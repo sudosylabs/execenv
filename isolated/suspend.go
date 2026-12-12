@@ -191,11 +191,9 @@ func (e *environment) resume(ctx context.Context, fence execenv.ProjectionFence)
 	if err := e.adoptProcesses(ctx, client); err != nil {
 		return e.recontainThaw(inst, err)
 	}
-	e.manager().Thaw()
 	e.mu.Lock()
-	e.adoptPending, e.frozen = false, false
+	e.adoptPending = false
 	e.discardSnapshot = true
 	e.mu.Unlock()
-	e.timer.ArmIdle(e.spec.IdleTimeout)
 	return nil
 }

@@ -262,12 +262,39 @@ func (e *environment) thaw(ctx context.Context, fence execenv.ProjectionFence) e
 		e.adoptPending = false
 		e.mu.Unlock()
 	}
+	return nil
+}
+
+func (e *environment) publishRunning() {
+	e.mu.Lock()
+	if !e.frozen {
+		e.mu.Unlock()
+		return
+	}
+	e.mu.Unlock()
 	e.manager().Thaw()
 	e.mu.Lock()
 	e.frozen = false
 	e.mu.Unlock()
 	e.timer.ArmIdle(e.spec.IdleTimeout)
-	return nil
+}
+
+func (e *environment) containUnconfirmed() error {
+	e.mu.Lock()
+	client, inst := e.client, e.inst
+	e.frozen = true
+	e.mu.Unlock()
+	e.manager().Freeze()
+	e.ports.End(execenv.ErrFrozen)
+	if client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = client.Quiesce(ctx)
+		cancel()
+	}
+	if inst == nil {
+		return execenv.ErrUnavailable
+	}
+	return e.recontainThaw(inst, nil)
 }
 
 func (e *environment) recontainThaw(inst instance, err error) error {
@@ -282,7 +309,10 @@ func (e *environment) recontainThaw(inst instance, err error) error {
 		defer stop()
 		return execenv.Error("thaw", errors.Join(err, pauseErr, inst.Stop(stopCtx)))
 	}
-	return execenv.Error("thaw", errors.Join(err, pauseErr))
+	if err == nil {
+		return nil
+	}
+	return execenv.Error("thaw", err)
 }
 
 func (e *environment) Revoke(ctx context.Context) error {

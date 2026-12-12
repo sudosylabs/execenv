@@ -4,6 +4,7 @@ package control
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"sync/atomic"
 
 	"github.com/sudosylabs/execenv"
@@ -98,23 +99,44 @@ func (s *State) OnChange(f func()) { s.changed.Store(&f) }
 // SetPersistence installs the durable writer before the state is published.
 func (s *State) SetPersistence(save func(execenv.ControlReceipt) error) { s.save = save }
 
+// Transition runs under one epoch's control lock. Prepare may perform I/O
+// after durable intent. Publish opens local gates only after confirmation.
+// Compensate contains an already prepared effect if confirmation is uncertain.
+type Transition struct {
+	Prepare    func() error
+	Publish    func()
+	Compensate func() error
+}
+
 func (s *State) transition(next execenv.ControlReceipt, effect func() error) error {
+	return s.commit(next, Transition{Prepare: effect})
+}
+
+func (s *State) commit(next execenv.ControlReceipt, change Transition) error {
 	if s.save != nil {
 		if err := s.save(next); err != nil {
 			return err
 		}
 	}
 	s.receipt = next
-	if err := effect(); err != nil {
+	if err := change.Prepare(); err != nil {
 		return err
 	}
 	next.Confirmed = true
 	if s.save != nil {
 		if err := s.save(next); err != nil {
+			if change.Compensate != nil {
+				// A rename can succeed even when the directory sync fails.
+				// Reassert the intent with the contained machine's current identity.
+				return errors.Join(err, change.Compensate(), s.save(s.receipt))
+			}
 			return err
 		}
 	}
 	s.receipt = next
+	if change.Publish != nil {
+		change.Publish()
+	}
 	return nil
 }
 
@@ -132,6 +154,10 @@ func (s *State) Status(ctx context.Context) (execenv.ControlReceipt, error) {
 // Execute records intent before performing I/O. A timeout or failed effect can
 // be retried with exactly the same request, but cannot reopen an older fence.
 func (s *State) Execute(ctx context.Context, req execenv.ControlRequest, effect func() error) (execenv.ControlReceipt, error) {
+	return s.ExecuteTransition(ctx, req, Transition{Prepare: effect})
+}
+
+func (s *State) ExecuteTransition(ctx context.Context, req execenv.ControlRequest, change Transition) (execenv.ControlReceipt, error) {
 	if err := execenv.ValidateControl(req); err != nil {
 		return execenv.ControlReceipt{}, err
 	}
@@ -155,10 +181,8 @@ func (s *State) Execute(ctx context.Context, req execenv.ControlRequest, effect 
 	if req.Fence == old.Fence && old.Confirmed {
 		return old, nil
 	}
-	err := s.transition(execenv.ControlReceipt{Fence: req.Fence, State: req.State}, func() error {
-		s.idlePending = false
-		return effect()
-	})
+	s.idlePending = false
+	err := s.commit(execenv.ControlReceipt{Fence: req.Fence, State: req.State}, change)
 	return s.receipt, err
 }
 
