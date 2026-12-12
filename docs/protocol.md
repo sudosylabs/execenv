@@ -54,6 +54,9 @@ snapshot. For the process log, resume after the acknowledged sequence.
   for attachment. The guest sends output in bounded windows. Each new
   request acknowledges only the offsets already copied to the host.
   A checkpoint continues the stream and never signals process exit.
+  If the host stops reading output, the guest stops reading the process's
+  pipe once the bounded window fills, blocking the process without losing
+  output.
 * WriteInput addresses bytes at an absolute offset. Overlap is skipped.
   A gap conflicts. Success returns the newly accepted half-open range
   `[from, offset)`. On error, look for decimal unsigned 64-bit metadata

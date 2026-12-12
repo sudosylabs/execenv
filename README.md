@@ -1400,7 +1400,9 @@ nothing can say what it holds.
 
 execenvctl reaches the daemon on a Unix socket, `operator_socket` in Host
 configuration (bootstrap writes `/var/lib/execenv/operator.sock`, mode
-`0600`). It also coordinates maintenance and startup acknowledgement.
+`0600`). It carries only drain requests, the live grant count and the
+images those grants run from, never grant operations, so grant callers on
+the network cannot take the host out of service.
 A managed restart preserves a manual drain until `execenvctl undrain`.
 
 ### Give the application what it needs
