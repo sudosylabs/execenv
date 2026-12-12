@@ -698,3 +698,138 @@ func TestBootstrapKeepsLabSecurityUntilExplicitlyUpgraded(t *testing.T) {
 		t.Fatal("bootstrap replaced external certificate paths")
 	}
 }
+
+func TestFirstBootstrapVerifiesExistingDaemon(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		matches, explicit bool
+	}{
+		{"matching", true, false},
+		{"mismatched", false, false},
+		{"explicit front path", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testOpts(t, t.TempDir())
+			opts.NoFetch = false
+			if !tc.explicit {
+				opts.Execenv = ""
+			}
+			path := opts.execenvPath()
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := linuxAMD64ELF("another release")
+			if tc.matches {
+				want = original
+			}
+			manifest := checksumFile(map[string][]byte{execenvName: want})
+			opts.ManifestSHA256 = hashBytes(manifest)
+			var manifests, downloads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/SHA256SUMS":
+					manifests.Add(1)
+					_, _ = w.Write(manifest)
+				case "/execenv":
+					downloads.Add(1)
+					_, _ = w.Write(want)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			opts.ReleaseURL = srv.URL
+			err = Bootstrap(opts, io.Discard)
+			if !tc.matches {
+				if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "checksum") {
+					t.Fatalf("unverified daemon: %v", err)
+				}
+				if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || !fileMatches(path, hashBytes(original)) || fileExists(opts.configPath()) {
+					t.Fatal("mismatched daemon replaced or activated")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := opts.installedRelease(); err != nil || !fileMatches(path, hashBytes(want)) {
+					t.Fatalf("matching daemon not selected: %v", err)
+				}
+			}
+			if manifests.Load() != 1 || downloads.Load() != 0 {
+				t.Fatalf("manifest requests %d, downloads %d", manifests.Load(), downloads.Load())
+			}
+		})
+	}
+}
+
+func TestOfflineBootstrapValidatesInstalledDaemon(t *testing.T) {
+	opts := testOpts(t, t.TempDir())
+	opts.Execenv = ""
+	path := opts.execenvPath()
+	body := linuxAMD64ELF("local")
+	binary.LittleEndian.PutUint16(body[18:20], elfMachineARM)
+	mustWrite(t, path, body, 0755)
+	err := Bootstrap(opts, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "offline") || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "amd64") {
+		t.Fatalf("unsupported offline daemon: %v", err)
+	}
+	if !fileMatches(path, hashBytes(body)) || fileExists(opts.configPath()) {
+		t.Fatal("failed bootstrap changed installation")
+	}
+	mustWrite(t, path, linuxAMD64ELF("local"), 0755)
+	if err := Bootstrap(opts, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBootstrapPreservesOperatorFiles(t *testing.T) {
+	for _, which := range []string{"manager", "daemon", "manager symlink", "selector"} {
+		t.Run(which, func(t *testing.T) {
+			opts := testOpts(t, t.TempDir())
+			path := filepath.Join(opts.binDir(), "execenvctl")
+			body := linuxAMD64ELF("operator tool")
+			switch which {
+			case "daemon":
+				path = opts.execenvPath()
+				opts.Execenv = filepath.Join(t.TempDir(), "explicit")
+				mustWrite(t, opts.Execenv, linuxAMD64ELF("local"), 0755)
+			case "selector":
+				if err := os.MkdirAll(opts.releaseDir(), 0755); err != nil {
+					t.Fatal(err)
+				}
+				path = filepath.Join(opts.releaseDir(), "current")
+			}
+			if which == "manager symlink" {
+				src := filepath.Join(t.TempDir(), "operator")
+				mustWrite(t, src, body, 0755)
+				if err := os.Symlink(src, path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				mustWrite(t, path, body, 0755)
+			}
+			if err := Bootstrap(opts, io.Discard); err == nil || !strings.Contains(err.Error(), path) {
+				t.Fatalf("expected refusal naming %q: %v", path, err)
+			}
+			if !fileMatches(path, hashBytes(body)) || fileExists(opts.configPath()) {
+				t.Fatal("operator file replaced or configuration published")
+			}
+		})
+	}
+}
+
+func TestBootstrapAcceptsRunningManagerAtInstallPath(t *testing.T) {
+	opts := testOpts(t, t.TempDir())
+	path := filepath.Join(opts.binDir(), "execenvctl")
+	if err := os.Rename(opts.Manager, path); err != nil {
+		t.Fatal(err)
+	}
+	opts.Manager = path
+	if err := Bootstrap(opts, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := opts.installedRelease(); err != nil {
+		t.Fatal(err)
+	}
+}

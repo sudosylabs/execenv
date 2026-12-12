@@ -171,10 +171,13 @@ func Bootstrap(opts Options, stdout io.Writer) (result error) {
 			return err
 		}
 		if opts.Execenv == "" && !executable(opts.execenvPath()) {
-			return errors.New("offline bootstrap needs --execenv with a Linux amd64 daemon")
+			return fmt.Errorf("offline bootstrap needs an executable Linux amd64 daemon at %s or --execenv", opts.execenvPath())
 		}
-	}
-	if opts.Execenv != "" {
+		src := cmp.Or(opts.Execenv, opts.execenvPath())
+		if err := requireLinuxAMD64(src); err != nil {
+			return fmt.Errorf("offline bootstrap requires a Linux amd64 daemon at %s: %w", src, err)
+		}
+	} else if opts.Execenv != "" {
 		if err := requireLinuxAMD64(opts.Execenv); err != nil {
 			return wrap("bootstrap", err)
 		}
@@ -330,6 +333,9 @@ func (opts Options) installInitial(doc daemon.Config) error {
 			return err
 		}
 	}
+	if err := opts.checkInitialPaths(manager); err != nil {
+		return err
+	}
 	stage, err := opts.newRelease()
 	if err != nil {
 		return err
@@ -351,6 +357,23 @@ func (opts Options) installInitial(doc daemon.Config) error {
 	if err := syncRelease(stage, doc); err != nil {
 		return err
 	}
+	// A download can take some time. Check the destinations again before
+	// publishing, including that existing binary bytes match the stage.
+	if err := opts.checkInitialPaths(manager); err != nil {
+		return err
+	}
+	for _, name := range upgradeNames {
+		path := filepath.Join(opts.binDir(), name)
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+			sum, err := fileSHA256(filepath.Join(stage, name))
+			if err != nil {
+				return err
+			}
+			if !fileMatches(path, sum) {
+				return fmt.Errorf("refusing to replace changed binary at %s", path)
+			}
+		}
+	}
 	publishing = true
 	selector := filepath.Join(opts.releaseDir(), "current")
 	if err := replaceLink(selector, filepath.Base(stage)); err != nil {
@@ -366,12 +389,54 @@ func (opts Options) installInitial(doc daemon.Config) error {
 	return nil
 }
 
-func (opts Options) installExecenv(dest string) error {
-	if opts.Execenv != "" || executable(opts.execenvPath()) {
-		return installFile(cmp.Or(opts.Execenv, opts.execenvPath()), dest, 0o755)
+// checkInitialPaths allows a first install to take over its own executable
+// and the daemon being staged. A retry can also find links it installed
+// before the final configuration link made the generation visible.
+func (o Options) checkInitialPaths(manager string) error {
+	selector := filepath.Join(o.releaseDir(), "current")
+	current, err := o.selected("current")
+	if err != nil {
+		return fmt.Errorf("refusing to replace %s: %w", selector, err)
 	}
-	if opts.NoFetch {
-		return fmt.Errorf("offline bootstrap needs --execenv with a Linux amd64 daemon")
+	if current != "" {
+		if _, owned := o.ownedDirectory(filepath.Join(o.releaseDir(), current)); !owned {
+			return fmt.Errorf("refusing to replace unmanaged selector %s", selector)
+		}
+	}
+	for _, path := range o.releasePaths() {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if path != o.configPath() && current != "" {
+			if target, err := os.Readlink(path); err == nil && target == filepath.Join(selector, filepath.Base(path)) {
+				continue
+			}
+		}
+		if info.Mode().IsRegular() {
+			switch path {
+			case o.execenvPath():
+				if executable(path) && (o.Execenv == "" || sameFile(o.Execenv, path)) {
+					continue
+				}
+			case filepath.Join(o.binDir(), "execenvctl"):
+				if sameFile(manager, path) {
+					continue
+				}
+			}
+		}
+		return fmt.Errorf("refusing to replace unmanaged file at %s", path)
+	}
+	return nil
+}
+
+func (opts Options) installExecenv(dest string) error {
+	existing := opts.execenvPath()
+	if opts.NoFetch || (opts.Execenv != "" && !sameFile(opts.Execenv, existing)) {
+		return installFile(cmp.Or(opts.Execenv, existing), dest, 0o755)
 	}
 	base, err := opts.releaseBase()
 	if err != nil {
@@ -384,6 +449,17 @@ func (opts Options) installExecenv(dest string) error {
 	want, ok := sums[execenvName]
 	if !ok {
 		return fmt.Errorf("%s missing from %s", execenvName, checksumName)
+	}
+	if executable(existing) {
+		// Check the actual staged copy. A mismatch does not give us
+		// ownership of the operator's file at the installation path.
+		if err := installFile(existing, dest, 0o755); err != nil {
+			return err
+		}
+		if err := verifyChecksum(dest, want); err != nil {
+			return fmt.Errorf("refusing to replace %s: %w", existing, err)
+		}
+		return nil
 	}
 	return stageReleaseBinary(base, stagedFile{name: execenvName, tmp: dest, want: want})
 }
