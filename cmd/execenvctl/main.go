@@ -90,6 +90,7 @@ func newBootstrap(opts *ctl.Options) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg := *opts
+			cfg.EnableTLS = cmd.Flags().Changed("insecure") && !cfg.Insecure
 			if !cmd.Flags().Changed("device") {
 				cfg.Device = ""
 			}
@@ -108,7 +109,7 @@ func newBootstrap(opts *ctl.Options) *cobra.Command {
 	cmd.Flags().StringVar(&opts.Execenv, "execenv", opts.Execenv, "linux execenv binary to install")
 	cmd.Flags().BoolVar(&opts.NoStart, "no-start", false, "write the unit but do not enable it")
 	cmd.Flags().BoolVar(&opts.NoFetch, "no-fetch", false, "use an installed or explicit daemon and an installed runtime pair")
-	cmd.Flags().BoolVar(&opts.Insecure, "insecure", false, "write insecure_local instead of TLS")
+	cmd.Flags().BoolVar(&opts.Insecure, "insecure", false, "use insecure_local for a new lab, or --insecure=false to enable TLS")
 	return cmd
 }
 
@@ -191,8 +192,8 @@ func newDrain(opts *ctl.Options) *cobra.Command {
 		Long: "Tell the local daemon to refuse new grants (callers see ErrDraining and an unusable Ready) while it keeps serving the grants it holds, " +
 			"then wait until it holds none, printing the remaining count as it changes. " +
 			"Exits non-zero if --timeout passes first; the daemon stays draining either way. " +
-			"--timeout 0 starts draining and returns at once. A drained daemon restarts without --force; " +
-			"the restart brings it back serving, and execenvctl undrain does so without one.",
+			"--timeout 0 starts draining and returns at once. Managed updates preserve a manual drain. " +
+			"Run execenvctl undrain to reopen admission after maintenance.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return ctl.Drain(*opts, timeout, cmd.OutOrStdout())

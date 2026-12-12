@@ -46,10 +46,10 @@ func ensureTLS(certPath, keyPath string) error {
 		return wrap("bootstrap", err)
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+	if err := writeAtomic(certPath, certPEM, 0o644); err != nil {
 		return wrap("bootstrap", err)
 	}
-	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+	if err := writeAtomic(keyPath, keyPEM, 0o600); err != nil {
 		return wrap("bootstrap", err)
 	}
 	return nil

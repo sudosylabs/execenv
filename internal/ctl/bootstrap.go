@@ -58,6 +58,7 @@ type Options struct {
 	NoStart        bool
 	NoFetch        bool
 	Insecure       bool
+	EnableTLS      bool
 	ReleaseURL     string
 	ManifestSHA256 string
 	// Reload, if set, replaces the systemd reload after catalog changes.
@@ -348,7 +349,10 @@ func installExecenv(opts Options) error {
 	if err := stageReleaseBinary(base, item); err != nil {
 		return err
 	}
-	return os.Rename(item.tmp, item.dest)
+	if err := os.Rename(item.tmp, item.dest); err != nil {
+		return err
+	}
+	return hostplatform.SyncDir(opts.binDir())
 }
 
 func executable(path string) bool {
@@ -374,7 +378,7 @@ func writeHostConfig(opts Options, mkfs string, pair runtimePair, existing daemo
 	// Re-run must keep TLS files even if the operator passes --insecure.
 	if existing.Security == securityTLS {
 		certPath, keyPath = existing.TLSCert, existing.TLSKey
-	} else if opts.Insecure || existing.Security == securityLocal {
+	} else if opts.Insecure || existing.Security == securityLocal && !opts.EnableTLS {
 		security = securityLocal
 		certPath = ""
 		keyPath = ""

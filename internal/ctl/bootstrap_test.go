@@ -616,3 +616,47 @@ func TestBootstrapSetupFailureCanRetryBeforeStartingTheUnit(t *testing.T) {
 		t.Fatalf("replay did not retry unit registration: %v", err)
 	}
 }
+
+func TestBootstrapKeepsLabSecurityUntilExplicitlyUpgraded(t *testing.T) {
+	t.Parallel()
+	opts := testOpts(t, t.TempDir())
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	opts.Insecure = false
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	lab, err := loadHost(opts.configPath())
+	if err != nil || lab.Security != securityLocal {
+		t.Fatal("omitted authentication option changed lab mode")
+	}
+	opts.EnableTLS = true
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadHost(opts.configPath())
+	if err != nil || cfg.Security != securityTLS || cfg.Token != lab.Token {
+		t.Fatal("explicit TLS enablement failed")
+	}
+	dir := t.TempDir()
+	cert, key := filepath.Join(dir, "external.crt"), filepath.Join(dir, "external.key")
+	if err := os.Rename(cfg.TLSCert, cert); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(cfg.TLSKey, key); err != nil {
+		t.Fatal(err)
+	}
+	cfg.TLSCert, cfg.TLSKey = cert, key
+	if err := daemon.Save(opts.configPath(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	opts.EnableTLS = false
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := loadHost(opts.configPath())
+	if err != nil || after.TLSCert != cert || after.TLSKey != key {
+		t.Fatal("bootstrap replaced external certificate paths")
+	}
+}

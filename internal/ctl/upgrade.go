@@ -339,7 +339,14 @@ func stageReleaseBinary(base string, item stagedFile) error {
 	if err := requireLinuxAMD64(item.tmp); err != nil {
 		return err
 	}
-	return os.Chmod(item.tmp, 0o755)
+	if err := os.Chmod(item.tmp, 0o755); err != nil {
+		return err
+	}
+	f, err := os.Open(item.tmp)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
 }
 
 func verifyChecksum(path, want string) error {
