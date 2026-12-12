@@ -296,6 +296,7 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 		h.pool.Release(spec.ID)
 		return nil, execenv.Error("ensure", execenv.ErrUnavailable)
 	}
+	env.journal.ShareFiles(env.files)
 	// The in-memory processes are a stand-in shell, not processes; they run
 	// above the same process manager every adapter shares.
 	env.procs = procs.New(env.startProcess)

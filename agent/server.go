@@ -187,6 +187,7 @@ func New(cfg Config) (*Agent, error) {
 	}
 	s.files = fs
 	if s.journal != nil {
+		s.journal.ShareFiles(fs)
 		a.closers = append(a.closers, func() { s.journal.Close() })
 	}
 	// Processes stop before anything they write to closes.
@@ -353,9 +354,15 @@ func (s *server) Thaw(context.Context, *connect.Request[guestv1.ThawRequest]) (*
 
 // ObserveProcesses pages the process log the guest retains.
 func (s *server) ObserveProcesses(_ context.Context, req *connect.Request[execenvv1.ObserveProcessesRequest]) (*connect.Response[execenvv1.ProcessPage], error) {
+	// A terminal recorder failure must not look like a quiet workload.
+	// Sample before paging so every retained event can still be drained.
+	recording := s.processes.Load()
 	page, err := s.log.Page(req.Msg.GetAfter(), int(req.Msg.GetLimit()))
 	if err != nil {
 		return nil, wire.Error(err)
+	}
+	if !recording && len(page.Events) == 0 {
+		return nil, wire.Error(execenv.ErrUnavailable)
 	}
 	return connect.NewResponse(wire.ProcessPageTo(page)), nil
 }
@@ -398,6 +405,7 @@ func (s *server) UploadContent(_ context.Context, stream *connect.ClientStream[e
 	if err != nil {
 		return nil, wire.Error(err)
 	}
+	defer s.journal.Release(blob)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.journalGuard(); err != nil {

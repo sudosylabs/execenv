@@ -113,7 +113,7 @@ func (e *environment) stopSuspendedMachine(ctx context.Context, inst instance) e
 // resume restores a suspended grant's machine where it stopped. Until the
 // grant's CPU and memory fit again it stays suspended, and the caller's
 // thaw fails with ErrCapacity.
-func (e *environment) resume(ctx context.Context) error {
+func (e *environment) resume(ctx context.Context, fence execenv.ProjectionFence) error {
 	h := e.host
 	e.mu.Lock()
 	previous := e.inst
@@ -182,6 +182,9 @@ func (e *environment) resume(ctx context.Context) error {
 	e.mu.Unlock()
 	go e.watchLink(client)
 	// The saved guest was quiesced before it was saved.
+	if err := client.Advance(ctx, fence); err != nil {
+		return e.recontainThaw(inst, err)
+	}
 	if err := client.Reopen(ctx); err != nil {
 		return e.recontainThaw(inst, err)
 	}

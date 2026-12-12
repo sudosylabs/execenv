@@ -204,7 +204,7 @@ func (e *environment) freeze(ctx context.Context) error {
 	return nil
 }
 
-func (e *environment) thaw(ctx context.Context) error {
+func (e *environment) thaw(ctx context.Context, fence execenv.ProjectionFence) error {
 	if err := ctx.Err(); err != nil {
 		return execenv.Error("thaw", err)
 	}
@@ -217,10 +217,13 @@ func (e *environment) thaw(ctx context.Context) error {
 	client, inst, frozen, pending, suspended := e.client, e.inst, e.frozen, e.adoptPending, e.suspended
 	e.mu.Unlock()
 	if !frozen {
-		return nil
+		if client == nil {
+			return execenv.ErrUnavailable
+		}
+		return client.Advance(ctx, fence)
 	}
 	if suspended {
-		if err := e.resume(ctx); err != nil {
+		if err := e.resume(ctx, fence); err != nil {
 			return execenv.Error("thaw", err)
 		}
 		return nil
@@ -243,6 +246,9 @@ func (e *environment) thaw(ctx context.Context) error {
 		client = e.client
 		e.mu.Unlock()
 		go e.watchLink(client)
+	}
+	if err := client.Advance(ctx, fence); err != nil {
+		return e.recontainThaw(inst, err)
 	}
 	if err := client.Reopen(ctx); err != nil {
 		return e.recontainThaw(inst, err)

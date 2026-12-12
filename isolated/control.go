@@ -16,7 +16,7 @@ func (e *environment) Control(ctx context.Context, request execenv.ControlReques
 		case execenv.ControlFrozen:
 			return e.freeze(ctx)
 		case execenv.ControlRunning:
-			return e.thaw(ctx)
+			return e.thaw(ctx, request.Fence)
 		case execenv.ControlRevoked:
 			return e.stop(execenv.ErrRevoked)
 		default:
