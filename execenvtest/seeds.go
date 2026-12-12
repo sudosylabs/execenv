@@ -50,7 +50,14 @@ func runSeeds(t *testing.T, factory Factory) {
 		if err != nil || seed.Digest != digest || seed.Entries != 3 || seed.Bytes != 16 {
 			t.Fatalf("PutSeed() = %+v, %v", seed, err)
 		}
-		again, err := host.PutSeed(t.Context(), digest, bytes.NewReader(raw))
+		duplicate := bytes.NewReader(raw)
+		again, err := host.PutSeed(t.Context(), digest, duplicate)
+		if duplicate.Len() != len(raw) {
+			t.Fatal("duplicate seed consumed archive")
+		}
+		if got, err := host.PutSeed(t.Context(), digest, failingReader{}); err != nil || got != seed {
+			t.Fatalf("duplicate seed read source: %v", err)
+		}
 		if err != nil || again != seed {
 			t.Fatalf("PutSeed() again = %+v, %v", again, err)
 		}

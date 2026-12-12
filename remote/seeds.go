@@ -70,6 +70,18 @@ func (c *Client) PutSeed(ctx context.Context, digest string, archive io.Reader) 
 	if execenv.ValidateSeedDigest(digest) != nil || archive == nil {
 		return execenv.Seed{}, execenv.Error("put_seed", execenv.ErrInvalid)
 	}
+	// Resolve a cache hit before touching even a non-rewindable reader.
+	// A concurrent deletion after this lookup is equivalent to deletion
+	// immediately after a successful PutSeed on the host.
+	held, err := c.Seeds(ctx)
+	if err != nil {
+		return execenv.Seed{}, err
+	}
+	for _, seed := range held {
+		if seed.Digest == digest {
+			return seed, nil
+		}
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(c.ctx, cancel)
