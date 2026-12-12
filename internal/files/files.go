@@ -6,6 +6,7 @@
 package files
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -257,9 +258,14 @@ func (f *FS) WriteFileAtCommit(name string, body io.Reader, opts execenv.WriteOp
 		}
 		return execenv.FileInfo{}, content.DiskError(err)
 	}
-	// The whole body is here: from now on the transfer is used up, whether
-	// the write lands or is refused.
-	defer os.Remove(staged)
+	// A named upload refused before publication can retry at its full
+	// offset. Successful publication moves the stage out of this directory.
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(staged)
+		}
+	}()
 	sum := sha256.New()
 	size, err := hashFile(staged, sum)
 	if err != nil {
@@ -305,6 +311,8 @@ func (f *FS) WriteFileAtCommit(name string, body io.Reader, opts execenv.WriteOp
 		})
 	})
 	if err != nil {
+		keep = opts.TransferID != "" && (errors.Is(err, execenv.ErrBusy) || errors.Is(err, execenv.ErrFrozen) ||
+			errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 		return execenv.FileInfo{}, err
 	}
 	return execenv.FileInfo{Path: name, Executable: opts.Executable, Size: size, SHA256: hex.EncodeToString(sum.Sum(nil)), Modified: st.ModTime()}, nil
@@ -503,14 +511,20 @@ func (f *FS) Move(from, to string) error {
 		return err
 	}
 	defer root.Close()
-	if err := fs.WalkDir(root.FS(), from, func(name string, _ fs.DirEntry, err error) error {
-		if err != nil {
-			return notFound(err)
+	info, err := root.Lstat(from)
+	if err != nil {
+		return notFound(err)
+	}
+	if info.IsDir() {
+		if err := fs.WalkDir(root.FS(), from, func(name string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return notFound(err)
+			}
+			_, err = tree.Rebase(name, from, to)
+			return err
+		}); err != nil {
+			return err
 		}
-		_, err = tree.Rebase(name, from, to)
-		return err
-	}); err != nil {
-		return err
 	}
 	src, err := openDirectory(root, path.Dir(from))
 	if err != nil {

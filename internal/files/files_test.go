@@ -271,3 +271,74 @@ func TestDirectoryRollbackFailureIsUncertain(t *testing.T) {
 		t.Fatalf("uncertain failure: %v", err)
 	}
 }
+
+func TestMoveRenamesSymlinkItself(t *testing.T) {
+	for _, kind := range []string{"absolute", "dangling", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newWorkspace(t)
+			dir := filepath.Join(f.home, "folder")
+			if err := os.Mkdir(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			target := map[string]string{"absolute": dir, "dangling": "missing", "directory": "folder"}[kind]
+			if err := os.Symlink(target, filepath.Join(f.home, "link")); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Move("link", "renamed"); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.Readlink(filepath.Join(f.home, "renamed")); err != nil || got != target {
+				t.Fatalf("renamed: %q, %v", got, err)
+			}
+			if _, err := os.Lstat(filepath.Join(f.home, "link")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("source: %v", err)
+			}
+			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+				t.Fatal("target changed")
+			}
+		})
+	}
+}
+
+func TestBusyUploadRetriesWithoutResending(t *testing.T) {
+	f := newWorkspace(t)
+	if _, err := f.WriteFile("existing", strings.NewReader("read"), execenv.WriteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	r, w := io.Pipe()
+	defer r.Close()
+	go func() { _ = w.CloseWithError(f.Export([]string{"existing"}, archive.CodecNone, w)) }()
+	// Leave the exporter blocked in its first write with the read lock held.
+	if _, err := io.ReadFull(r, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	opts := execenv.WriteOptions{TransferID: "busy", ExpectedSHA256: execenv.ExpectAbsent}
+	const body = "complete upload"
+	_, err := f.WriteFile("new", strings.NewReader(body), opts)
+	if !errors.Is(err, execenv.ErrBusy) {
+		t.Fatalf("commit: %v", err)
+	}
+	if _, err := io.Copy(io.Discard, r); err != nil {
+		t.Fatal(err)
+	}
+	opts.Offset, err = f.TransferOffset(opts.TransferID)
+	if err != nil || opts.Offset != int64(len(body)) {
+		t.Fatalf("staged offset %d: %v", opts.Offset, err)
+	}
+	if _, err := f.WriteFile("new", strings.NewReader(""), opts); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(f.home, "new")); err != nil || string(got) != body {
+		t.Fatalf("retry: %q, %v", got, err)
+	}
+	if n, err := f.TransferOffset(opts.TransferID); err != nil || n != 0 {
+		t.Fatalf("after publish: %d %v", n, err)
+	}
+	opts.Offset = 0
+	if _, err := f.WriteFile("new", strings.NewReader(body), opts); !errors.Is(err, execenv.ErrConflict) {
+		t.Fatalf("expected conflict: %v", err)
+	}
+	if n, err := f.TransferOffset(opts.TransferID); err != nil || n != 0 {
+		t.Fatalf("after conflict: %d %v", n, err)
+	}
+}
