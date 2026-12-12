@@ -7,6 +7,7 @@
 package lifetime
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -177,4 +178,22 @@ func (t *Timer) Stop() {
 		t.idleT.Stop()
 	}
 	t.mu.Unlock()
+}
+
+// Retire enforces one epoch's deadline. Stop can be called by a partial
+// teardown, so only retirement or successful cleanup ends the retry loop.
+func Retire(retired <-chan struct{}, revoke func(context.Context) error) {
+	for delay := 50 * time.Millisecond; ; delay = min(5*time.Second, 2*delay) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := revoke(ctx)
+		cancel()
+		if err == nil {
+			return
+		}
+		select {
+		case <-retired:
+			return
+		case <-time.After(delay):
+		}
+	}
 }

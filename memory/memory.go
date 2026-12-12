@@ -238,6 +238,9 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 		return nil, execenv.Error("ensure", execenv.ErrLost)
 	}
 	if env, ok := h.grants[spec.ID]; ok {
+		if env.control.Expired() {
+			return nil, execenv.ErrRevoked
+		}
 		if !execenv.SameGrant(env.spec, spec) {
 			return nil, execenv.Error("ensure", execenv.ErrConflict)
 		}
@@ -314,6 +317,11 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 
 // expire applies a grant's wall or idle timeout.
 func (h *Host) expire(env *environment, r lifetime.Reason) {
+	if r == lifetime.Wall {
+		env.control.Expire()
+		lifetime.Retire(env.retired, func(ctx context.Context) error { return h.revokeExact(ctx, env) })
+		return
+	}
 	ctx := context.Background()
 	if r == lifetime.Idle && env.spec.IdleAction == execenv.IdleFreeze {
 		_, _ = env.control.IdleWhen(ctx, env.timer.IdleDue, func(execenv.ControlReceipt) error { return env.freeze(ctx) })
@@ -328,11 +336,7 @@ func (h *Host) expire(env *environment, r lifetime.Reason) {
 		}
 		return
 	}
-	if r == lifetime.Idle {
-		_ = h.revokeExactWhen(ctx, env, env.timer.IdleDue)
-	} else {
-		_ = h.revokeExact(ctx, env)
-	}
+	_ = h.revokeExactWhen(ctx, env, env.timer.IdleDue)
 }
 
 // LookupEpoch resolves an epoch-bound handle for the remote server.

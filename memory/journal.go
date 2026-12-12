@@ -331,7 +331,7 @@ func (e *environment) guard(op string) error {
 	if e.lost {
 		return execenv.Error(op, execenv.ErrLost)
 	}
-	if e.revoked {
+	if e.revoked || e.control.Expired() {
 		return execenv.Error(op, execenv.ErrRevoked)
 	}
 	if e.frozen || e.suspended {

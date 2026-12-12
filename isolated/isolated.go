@@ -440,6 +440,11 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 
 // expire applies a grant's wall or idle timeout.
 func (h *Host) expire(env *environment, r lifetime.Reason) {
+	if r == lifetime.Wall {
+		env.control.Expire()
+		lifetime.Retire(env.retired, func(ctx context.Context) error { return h.revokeExact(ctx, env) })
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if r == lifetime.Idle && env.spec.IdleAction == execenv.IdleFreeze {
@@ -455,11 +460,7 @@ func (h *Host) expire(env *environment, r lifetime.Reason) {
 		}
 		return
 	}
-	if r == lifetime.Idle {
-		_ = h.revokeExactWhen(ctx, env, env.timer.IdleDue)
-	} else {
-		_ = h.revokeExact(ctx, env)
-	}
+	_ = h.revokeExactWhen(ctx, env, env.timer.IdleDue)
 }
 
 // occupiedLocked resolves an Ensure that needs no new machine: the grant is
@@ -474,7 +475,7 @@ func (h *Host) occupiedLocked(spec execenv.Spec) (*environment, *ensureCall, err
 		env.mu.Lock()
 		ended := env.revoked
 		env.mu.Unlock()
-		if ended || receipt.State == execenv.ControlRevoked {
+		if ended || env.control.Expired() || receipt.State == execenv.ControlRevoked {
 			return nil, nil, execenv.ErrRevoked
 		}
 		if !execenv.SameGrant(env.spec, spec) {

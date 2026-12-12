@@ -19,7 +19,8 @@ type State struct {
 	// lost is set when the environment ended without a revoke. The epoch is
 	// then terminal like a revoke, but every fenced call reports ErrLost so
 	// the caller can tell a host-side end from its own revoke.
-	lost bool
+	lost    bool
+	expired atomic.Bool
 	// idlePending remembers an automatic freeze whose effect needs retry.
 	idlePending bool
 	// seen is the receipt as the last operation left it, for readers that
@@ -67,6 +68,11 @@ func (s *State) Peek() (execenv.ControlReceipt, bool) {
 	v := s.seen.Load()
 	return v.receipt, v.lost
 }
+
+// Expire closes the execution gate even while cleanup is waiting for the
+// control lock. The latch belongs to the epoch and can never be reset.
+func (s *State) Expire()       { s.expired.Store(true) }
+func (s *State) Expired() bool { return s.expired.Load() }
 
 func (s *State) Epoch() string { return s.epoch }
 
@@ -169,6 +175,9 @@ func (s *State) ExecuteTransition(ctx context.Context, req execenv.ControlReques
 	if s.lost {
 		return old, execenv.ErrLost
 	}
+	if s.Expired() && req.State != execenv.ControlRevoked {
+		return old, execenv.ErrRevoked
+	}
 	if req.Fence.ExecutionGrantID != old.Fence.ExecutionGrantID || req.Fence.EnvironmentEpoch != s.epoch {
 		return old, execenv.ErrConflict
 	}
@@ -181,7 +190,8 @@ func (s *State) ExecuteTransition(ctx context.Context, req execenv.ControlReques
 	if req.Fence == old.Fence && old.Confirmed {
 		return old, nil
 	}
-	s.idlePending = false
+	prepare := change.Prepare
+	change.Prepare = func() error { s.idlePending = false; return prepare() }
 	err := s.commit(execenv.ControlReceipt{Fence: req.Fence, State: req.State}, change)
 	return s.receipt, err
 }
@@ -207,7 +217,15 @@ func (s *State) RevokeWhen(ctx context.Context, eligible func() bool, effect fun
 	}
 	next := s.receipt
 	next.State, next.Confirmed = execenv.ControlRevoked, false
-	return true, s.transition(next, effect)
+	attempted := false
+	err := s.transition(next, func() error { attempted = true; return effect() })
+	if err != nil && !attempted && s.Expired() {
+		// Wall expiry is already durable in the grant's start and deadline.
+		// Never leave a machine executing because storage is unavailable.
+		s.receipt = next
+		err = errors.Join(err, effect())
+	}
+	return true, err
 }
 
 // Lose ends the epoch because its environment ended without a revoke. Like
@@ -244,7 +262,7 @@ func (s *State) IdleWhen(ctx context.Context, eligible func() bool, effect func(
 	defer s.release()
 	running := s.receipt.State == execenv.ControlRunning && s.receipt.Confirmed
 	retrying := s.receipt.State == execenv.ControlFrozen && s.idlePending
-	if s.lost || !running && !retrying || eligible != nil && !eligible() {
+	if s.Expired() || s.lost || !running && !retrying || eligible != nil && !eligible() {
 		return false, nil
 	}
 	next := s.receipt
@@ -278,7 +296,7 @@ func (s *State) SuspendWhen(ctx context.Context, eligible func() bool, effect fu
 		return false, err
 	}
 	defer s.release()
-	if s.lost || s.receipt.State != execenv.ControlFrozen || !s.receipt.Confirmed ||
+	if s.Expired() || s.lost || s.receipt.State != execenv.ControlFrozen || !s.receipt.Confirmed ||
 		eligible != nil && !eligible() {
 		return false, nil
 	}
@@ -298,7 +316,7 @@ func (s *State) Run(ctx context.Context, fence execenv.ProjectionFence, effect f
 	if s.lost {
 		return execenv.ErrLost
 	}
-	if s.receipt.State == execenv.ControlRevoked {
+	if s.Expired() || s.receipt.State == execenv.ControlRevoked {
 		return execenv.ErrRevoked
 	}
 	if s.receipt.Fence != fence {

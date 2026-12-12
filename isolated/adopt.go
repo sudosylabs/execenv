@@ -112,6 +112,9 @@ func (h *Host) recover(ctx context.Context) (result error) {
 			wall := env.spec.WallTimeout
 			if wall > 0 {
 				wall = max(wall-time.Since(env.started), time.Nanosecond)
+				if wall == time.Nanosecond {
+					env.control.Expire()
+				}
 			}
 			idle := env.spec.IdleTimeout
 			if env.suspended {
