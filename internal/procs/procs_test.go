@@ -208,3 +208,36 @@ func TestScreenFailsWhenOutputEndsBeforeSnapshot(t *testing.T) {
 		t.Fatalf("screen after short output: %v", err)
 	}
 }
+
+func TestRetryAdoptionWaitsForInterruptedReplay(t *testing.T) {
+	m := New(nil)
+	p := newPipeProc()
+	t.Cleanup(p.exit)
+	info := execenv.ProcessInfo{Tag: "pending", PID: p.PID(), Started: time.Now(), Running: true, Output: map[execenv.Stream]uint64{execenv.StreamPTY: 1}}
+	adopt := Adopted{Spec: execenv.ProcessSpec{Tag: info.Tag, PTY: &execenv.Window{}}, Info: info}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := m.AdoptContext(ctx, adopt, p); err != context.DeadlineExceeded {
+		t.Fatalf("first adoption: %v", err)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if held, err := m.AwaitOutput(ctx, info); !held || err != context.DeadlineExceeded {
+		t.Fatalf("unfinished replay: %v, %v", held, err)
+	}
+	if _, err := p.w.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := m.AwaitOutput(t.Context(), info); !held || err != nil {
+		t.Fatalf("replayed: %v, %v", held, err)
+	}
+	a, err := m.Attach(info.Tag, info.Output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	info.PID++
+	if _, err := m.AwaitOutput(t.Context(), info); err != execenv.ErrConflict {
+		t.Fatalf("replacement process: %v", err)
+	}
+}

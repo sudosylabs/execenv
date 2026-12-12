@@ -237,9 +237,32 @@ func (m *Manager) AdoptContext(ctx context.Context, a Adopted, backend Backend) 
 	defer m.mu.Unlock()
 	// Readers resume at offsets they had before the restart, so Adopt
 	// returns once the history reaches where the process stood.
+	return p.awaitReplayLocked(ctx, a.Info.Output)
+}
+
+// AwaitOutput resumes a previous adoption interrupted while replaying.
+// A known tag still owns its stream. Reopening it would race the first
+// reader, and skipping replay would expose a partially restored history.
+func (m *Manager) AwaitOutput(ctx context.Context, info execenv.ProcessInfo) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ended != nil {
+		return false, m.ended
+	}
+	p := m.procs[info.Tag]
+	if p == nil {
+		return false, nil
+	}
+	if p.backend == nil || p.backend.PID() != info.PID || !p.started.Equal(info.Started) {
+		return true, execenv.ErrConflict
+	}
+	return true, p.awaitReplayLocked(ctx, info.Output)
+}
+
+func (p *proc) awaitReplayLocked(ctx context.Context, until map[execenv.Stream]uint64) error {
 	ctx, cancel := context.WithTimeout(ctx, adoptCatchUp)
 	defer cancel()
-	return p.awaitLocked(ctx, a.Info.Output)
+	return p.awaitLocked(ctx, until)
 }
 
 // awaitLocked waits until a snapshot taken at the source is readable in

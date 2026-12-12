@@ -294,7 +294,9 @@ func (e *environment) adoptProcesses(ctx context.Context, client *agent.Client) 
 	manager, deadlines := e.procs, e.suspendedDeadlines
 	e.mu.Unlock()
 	for _, gp := range held {
-		if info, err := manager.Process(gp.Spec.Tag); err == nil && info.PID == gp.Info.PID && info.Started.Equal(gp.Info.Started) {
+		if held, err := manager.AwaitOutput(ctx, gp.Info); err != nil {
+			return err
+		} else if held {
 			continue
 		}
 		b, err := client.AdoptContext(ctx, gp)
