@@ -454,29 +454,39 @@ func (f *FS) MakeDirectory(name string, parents bool) error {
 		return err
 	}
 	defer root.Close()
+	// Only undo paths created by this call, in child-first order. A
+	// failed ownership handoff is a failed creation too.
+	var created []string
+	rollback := func(cause error) error {
+		for _, sub := range slices.Backward(created) {
+			if err := root.Remove(sub); err != nil {
+				return ErrUncertain
+			}
+		}
+		return cause
+	}
+	parts := strings.Split(name, "/")
+	start := len(parts) - 1
 	if parents {
-		parts := strings.Split(name, "/")
-		for i := range parts {
-			sub := strings.Join(parts[:i+1], "/")
-			if err := root.Mkdir(sub, 0o755); err != nil {
-				if st, serr := root.Lstat(sub); serr == nil && st.IsDir() {
+		start = 0
+	}
+	for i := start; i < len(parts); i++ {
+		sub := strings.Join(parts[:i+1], "/")
+		if err := root.Mkdir(sub, 0o755); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				if st, serr := root.Lstat(sub); parents && serr == nil && st.IsDir() {
 					continue
 				}
-				return content.DiskError(err)
+				return rollback(execenv.ErrConflict)
 			}
-			if err := f.own(root, sub); err != nil {
-				return err
-			}
+			return rollback(notFound(err))
 		}
-		return nil
-	}
-	if err := root.Mkdir(name, 0o755); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return execenv.ErrConflict
+		created = append(created, sub)
+		if err := f.own(root, sub); err != nil {
+			return rollback(content.DiskError(err))
 		}
-		return notFound(err)
 	}
-	return f.own(root, name)
+	return nil
 }
 
 // Move renames from to to.

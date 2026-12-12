@@ -212,3 +212,62 @@ func TestTransferLocksBoundedAndExpirySkipsActive(t *testing.T) {
 		t.Fatalf("expired transfer kept: %v", err)
 	}
 }
+
+func TestFullPathBytesAfterMoveAndImport(t *testing.T) {
+	f := newWorkspace(t)
+	if err := f.MakeDirectory("a/b/c", true); err != nil {
+		t.Fatal(err)
+	}
+	part := strings.Repeat("x", execenv.MaxSegmentBytes)
+	dir := strings.TrimSuffix(strings.Repeat(part+"/", 16), "/")
+	if err := execenv.ValidatePath(dir); err != nil || len(dir) != execenv.MaxPathBytes-1 {
+		t.Fatal("fixture destination should be representable by itself")
+	}
+	if err := f.Move("a", dir); !errors.Is(err, execenv.ErrInvalid) {
+		t.Fatalf("too-long descendant in move: %v", err)
+	}
+	if err := f.Import(dir, makeArchive(t, "a")); !errors.Is(err, execenv.ErrInvalid) {
+		t.Fatalf("too-long import: %v", err)
+	}
+	if _, err := f.Stat("a/b/c", false); err != nil {
+		t.Fatalf("source damaged: %v", err)
+	}
+}
+
+func TestDirectoryFailureRollsBackNewParentsOnly(t *testing.T) {
+	f := newWorkspace(t)
+	if err := f.MakeDirectory("keep", false); err != nil {
+		t.Fatal(err)
+	}
+	f.Own = func(_ *os.Root, name string) error {
+		if strings.HasSuffix(name, "fail") {
+			return execenv.ErrQuota
+		}
+		return nil
+	}
+	for _, parents := range []bool{false, true} {
+		dir := "keep/fail"
+		if parents {
+			dir = "keep/new/child/fail"
+		}
+		if err := f.MakeDirectory(dir, parents); !errors.Is(err, execenv.ErrQuota) {
+			t.Fatalf("failed creation: %v", err)
+		}
+		if entries, err := f.List("keep", 4, false); err != nil || len(entries) != 0 {
+			t.Fatalf("rollback left %d entries, %v", len(entries), err)
+		}
+	}
+}
+
+func TestDirectoryRollbackFailureIsUncertain(t *testing.T) {
+	f := newWorkspace(t)
+	f.Own = func(root *os.Root, name string) error {
+		if err := root.Mkdir(name+"/child", 0700); err != nil {
+			return err
+		}
+		return execenv.ErrQuota
+	}
+	if err := f.MakeDirectory("dir", false); !errors.Is(err, ErrUncertain) || errors.Is(err, execenv.ErrQuota) {
+		t.Fatalf("uncertain failure: %v", err)
+	}
+}
