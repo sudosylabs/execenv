@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -56,11 +57,8 @@ func TestRegistryForgetsOnlyTheRetiredEpoch(t *testing.T) {
 }
 
 func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
-	for _, lost := range []bool{false, true} {
-		name := "live"
-		if lost {
-			name = "lost"
-		}
+	for _, name := range []string{"live", "lost", "fenced"} {
+		lost := name == "lost"
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
@@ -126,6 +124,19 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 			} else if err != nil || !got.Running {
 				t.Fatalf("recovered process not running: %+v, %v", got, err)
 			}
+			if name == "fenced" {
+				status.Fence.FenceRevision++
+				req := execenv.ControlRequest{Fence: status.Fence, State: execenv.ControlRevoked}
+				for range 2 {
+					r, err := env.Control(ctx, req)
+					if err != nil || !r.Confirmed {
+						t.Fatalf("fenced revoke: %+v %v", r, err)
+					}
+					if got, err := env.ControlStatus(ctx); err != nil || got != r {
+						t.Fatalf("synchronous status: %+v %v", got, err)
+					}
+				}
+			}
 			if err := env.Revoke(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -152,5 +163,22 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 			}
 			_ = next.Revoke(ctx)
 		})
+	}
+}
+
+func TestTerminalReceiptRetentionIsBounded(t *testing.T) {
+	h := &server{}
+	for i := range maxReceipts + 2 {
+		f := execenv.ProjectionFence{ExecutionGrantID: execenv.ID(strconv.Itoa(i)), EnvironmentEpoch: "e", FenceRevision: 1}
+		h.publishLocked(execenv.ControlReceipt{State: execenv.ControlRevoked, Fence: f, Confirmed: true})
+	}
+	if len(h.receipts) != maxReceipts || len(h.receiptOrder) != maxReceipts {
+		t.Fatal("unbounded receipt history")
+	}
+	if _, ok := h.controlReceipt("1", "e"); ok {
+		t.Fatal("oldest entry retained")
+	}
+	if _, ok := h.controlReceipt("2", "e"); !ok {
+		t.Fatal("premature eviction")
 	}
 }

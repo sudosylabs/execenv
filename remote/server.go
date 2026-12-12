@@ -139,7 +139,8 @@ type server struct {
 	// envs holds the environment each grant was last ensured as.
 	envs map[execenv.ID]execenv.Env
 	// receipts keeps only the terminal control metadata after retirement.
-	receipts map[execenv.ID]execenv.ControlReceipt
+	receipts     map[execenv.ID]execenv.ControlReceipt
+	receiptOrder []execenv.ProjectionFence
 	// lifecycle serializes the adapter call and map publication for one ID.
 	lifecycle map[execenv.ID]*grantOperation
 }
@@ -311,10 +312,7 @@ func (h *server) remember(env execenv.Env) {
 					h.mu.Lock()
 					if current := h.envs[id]; current != nil && current.Epoch() == epoch {
 						if err == nil && receipt.Confirmed && receipt.State == execenv.ControlRevoked {
-							if h.receipts == nil {
-								h.receipts = make(map[execenv.ID]execenv.ControlReceipt)
-							}
-							h.receipts[id] = receipt
+							h.publishLocked(receipt)
 						}
 						delete(h.envs, id)
 					}
@@ -414,6 +412,32 @@ func (h *server) RevokeGrant(ctx context.Context, req *connect.Request[execenvv1
 	return connect.NewResponse(&execenvv1.RevokeGrantResponse{}), nil
 }
 
+// Terminal receipt history is server-local. Replacing the epoch or
+// explicitly forgetting a grant invalidates it sooner than FIFO eviction.
+const maxReceipts = 4096
+
+func (h *server) publishLocked(r execenv.ControlReceipt) {
+	if !r.Confirmed || r.State != execenv.ControlRevoked {
+		return
+	}
+	id := r.Fence.ExecutionGrantID
+	if old, ok := h.receipts[id]; ok && old == r {
+		return
+	}
+	if len(h.receiptOrder) == maxReceipts {
+		first := h.receiptOrder[0]
+		h.receiptOrder = h.receiptOrder[1:]
+		if h.receipts[first.ExecutionGrantID].Fence == first {
+			delete(h.receipts, first.ExecutionGrantID)
+		}
+	}
+	if h.receipts == nil {
+		h.receipts = make(map[execenv.ID]execenv.ControlReceipt)
+	}
+	h.receiptOrder = append(h.receiptOrder, r.Fence)
+	h.receipts[id] = r
+}
+
 // ControlService
 
 func (h *server) controlReceipt(id execenv.ID, epoch string) (execenv.ControlReceipt, bool) {
@@ -426,6 +450,16 @@ func (h *server) controlReceipt(id execenv.ID, epoch string) (execenv.ControlRec
 func (h *server) Control(ctx context.Context, req *connect.Request[execenvv1.ControlRequest]) (*connect.Response[execenvv1.ControlReceipt], error) {
 	fence := wire.FenceFrom(req.Msg.GetFence())
 	request := execenv.ControlRequest{Fence: fence, State: wire.ControlStateFrom(req.Msg.GetState())}
+	if err := execenv.ValidateControl(request); err != nil {
+		return nil, wire.Error(err)
+	}
+	if request.State == execenv.ControlRevoked {
+		unlock, err := h.lockGrant(ctx, fence.ExecutionGrantID, nil, false)
+		if err != nil {
+			return nil, wire.Error(err)
+		}
+		defer unlock()
+	}
 	env, err := h.env(fence.ExecutionGrantID, fence.EnvironmentEpoch)
 	if err != nil {
 		if receipt, ok := h.controlReceipt(fence.ExecutionGrantID, fence.EnvironmentEpoch); ok &&
@@ -438,11 +472,22 @@ func (h *server) Control(ctx context.Context, req *connect.Request[execenvv1.Con
 	if err != nil {
 		return nil, wire.Error(err)
 	}
+	if request.State == execenv.ControlRevoked && receipt.Confirmed && receipt.Fence == fence {
+		h.mu.Lock()
+		h.publishLocked(receipt)
+		delete(h.envs, fence.ExecutionGrantID)
+		h.mu.Unlock()
+	}
 	return connect.NewResponse(wire.ReceiptTo(receipt)), nil
 }
 
 func (h *server) ControlStatus(ctx context.Context, req *connect.Request[execenvv1.ControlStatusRequest]) (*connect.Response[execenvv1.ControlReceipt], error) {
 	id, epoch := execenv.ID(req.Msg.GetGrantId()), req.Msg.GetEpoch()
+	unlock, err := h.lockGrant(ctx, id, nil, false)
+	if err != nil {
+		return nil, wire.Error(err)
+	}
+	defer unlock()
 	env, err := h.env(id, epoch)
 	if err != nil {
 		if receipt, ok := h.controlReceipt(id, epoch); ok {
