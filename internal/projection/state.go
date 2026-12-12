@@ -46,6 +46,7 @@ type receipt struct {
 type State struct {
 	initialized bool
 	nodes       map[string]Node
+	entryIDs    map[string]struct{}
 	cursor      uint64
 	hostCursor  uint64
 	uploads     map[string]upload
@@ -181,16 +182,17 @@ func (s *State) Initialize(request execenv.ProjectionInitialization, commit func
 	if s.initialized || s.hostCursor != 0 {
 		return execenv.ProjectionReceipt{}, execenv.ErrConflict
 	}
-	next := make(map[string]Node)
+	next := workingTree[Node]{nodes: make(map[string]Node, len(request.Entries))}
+	ids := make(map[string]struct{}, len(request.Entries))
 	refs := make([]*execenv.ContentReference, 0, len(request.Entries))
 	disk := make(tree.Tree, 0, len(request.Entries))
 	for _, entry := range request.Entries {
 		mutation := execenv.ProjectionMutation{Operation: execenv.ProjectionCreate, EntryID: entry.EntryID, Kind: entry.Kind, Path: entry.Path, ResultingContentVersion: entry.ContentVersion, Content: entry.Content}
-		if err := s.applyOne(next, mutation); err != nil {
+		if _, err := s.applyOne(&next, ids, mutation, nil); err != nil {
 			return execenv.ProjectionReceipt{}, err
 		}
 		refs = append(refs, entry.Content)
-		node := next[entry.Path]
+		node := next.nodes[entry.Path]
 		disk = append(disk, tree.Item{Path: entry.Path, Kind: nodeKind(node.Kind), Version: node.Version, Content: node.Content})
 	}
 	var rules *ignore.Rules
@@ -205,7 +207,7 @@ func (s *State) Initialize(request execenv.ProjectionInitialization, commit func
 	}
 	s.ignore = rules
 	s.initialized = true
-	s.nodes = next
+	s.nodes, s.entryIDs = next.nodes, ids
 	s.cursor = request.WorkspaceCursor
 	value := execenv.ProjectionReceipt{Fence: request.Fence, MutationID: request.MutationID, AppliedWorkspaceCursor: s.cursor, HostCursor: s.hostCursor}
 	s.consume(refs)
@@ -227,53 +229,26 @@ func (s *State) Apply(request execenv.ProjectionApply, commit func(Plan) error) 
 	if !s.initialized || request.FromWorkspaceCursor != s.cursor || request.ExpectedHostCursor != s.hostCursor {
 		return execenv.ProjectionReceipt{}, execenv.ErrConflict
 	}
-	next := maps.Clone(s.nodes)
-	plan := Plan{result: &planResult{}}
+	next := workingTree[Node]{nodes: maps.Clone(s.nodes)}
+	ids := maps.Clone(s.entryIDs)
+	plan := Plan{before: s.nodes, steps: make([]step, 0, len(request.Mutations)), result: &planResult{}}
 	refs := make([]*execenv.ContentReference, 0, len(request.Mutations))
 	for _, mutation := range request.Mutations {
-		before := maps.Clone(next)
-		proof, echo := s.proofs[mutation.JournalCursor]
-		if echo {
-			if proof.digest != normalizedMutation(mutation) {
-				return execenv.ProjectionReceipt{}, execenv.ErrConflict
-			}
-			if mutation.Operation != execenv.ProjectionCreate && next[mutation.Path].Identity != proof.event.NodeIdentity {
-				return execenv.ProjectionReceipt{}, execenv.ErrConflict
-			}
+		var proof *observationProof
+		if registered, ok := s.proofs[mutation.JournalCursor]; ok {
+			proof = &registered
 		}
-		if err := s.applyOne(next, mutation); err != nil {
+		delta, err := s.applyOne(&next, ids, mutation, proof)
+		if err != nil {
 			return execenv.ProjectionReceipt{}, err
 		}
-		if echo && mutation.Operation == execenv.ProjectionCreate {
-			node := next[mutation.Path]
-			node.Identity = proof.event.NodeIdentity
-			next[mutation.Path] = node
-		}
 		refs = append(refs, mutation.Content)
-		converted := tree.Mutation{Path: mutation.Path, Kind: nodeKind(mutation.Kind), Expected: mutation.ExpectedContentVersion, Version: mutation.ResultingContentVersion, Overwrite: mutation.Overwrite}
-		if mutation.Recursive != nil {
-			converted.Recursive = *mutation.Recursive
-		}
-		switch mutation.Operation {
-		case execenv.ProjectionCreate:
-			converted.Op = tree.OpCreate
-			converted.Content = next[mutation.Path].Content
-		case execenv.ProjectionWrite:
-			converted.Op = tree.OpReplace
-			converted.Content = next[mutation.Path].Content
-		case execenv.ProjectionMove, execenv.ProjectionRename:
-			converted.Op = tree.OpMove
-			converted.From = mutation.Path
-			converted.Path = mutation.DestinationPath
-		case execenv.ProjectionDelete:
-			converted.Op = tree.OpDelete
-		}
-		plan.steps = append(plan.steps, step{before: before, after: maps.Clone(next), mutation: converted, echo: echo, cursor: mutation.JournalCursor})
+		plan.steps = append(plan.steps, delta)
 	}
 	if err := commit(plan); err != nil {
 		return execenv.ProjectionReceipt{}, err
 	}
-	s.nodes = next
+	s.nodes, s.entryIDs = next.nodes, ids
 	s.cursor = request.ThroughWorkspaceCursor
 	value := execenv.ProjectionReceipt{Fence: request.Fence, MutationID: request.MutationID, AppliedWorkspaceCursor: s.cursor, HostCursor: s.hostCursor, Discarded: plan.result.discarded}
 	s.consume(refs)
@@ -281,86 +256,70 @@ func (s *State) Apply(request execenv.ProjectionApply, commit func(Plan) error) 
 	return value, nil
 }
 
-func (s *State) applyOne(nodes map[string]Node, m execenv.ProjectionMutation) error {
-	current, exists := nodes[m.Path]
-	if m.Operation == execenv.ProjectionCreate {
-		if exists {
-			return execenv.ErrConflict
-		}
-		for _, node := range nodes {
-			if node.EntryID == m.EntryID {
-				return execenv.ErrConflict
-			}
-		}
-		if err := requireParent(nodes, m.Path); err != nil {
-			return err
-		}
-		node := Node{Identity: rand.Text(), EntryID: m.EntryID, Kind: m.Kind, Version: m.ResultingContentVersion}
-		if m.Kind == execenv.ProjectionFile {
-			body, err := s.content(m.Content)
-			if err != nil {
-				return err
-			}
-			node.Content = body
-		}
-		nodes[m.Path] = node
-		return nil
+// applyOne validates a logical change and describes its physical effect
+// once. Preparation reuses this same delta against the guest view.
+func (s *State) applyOne(next *workingTree[Node], ids map[string]struct{}, m execenv.ProjectionMutation, proof *observationProof) (step, error) {
+	current, exists := next.nodes[m.Path]
+	if proof != nil && (proof.digest != normalizedMutation(m) ||
+		m.Operation != execenv.ProjectionCreate && current.Identity != proof.event.NodeIdentity) {
+		return step{}, execenv.ErrConflict
 	}
-	if !exists || current.EntryID != m.EntryID || current.Kind != m.Kind {
-		return execenv.ErrConflict
+	if m.Operation != execenv.ProjectionCreate {
+		if !exists || current.EntryID != m.EntryID || current.Kind != m.Kind ||
+			current.Kind == execenv.ProjectionFile && current.Version != m.ExpectedContentVersion {
+			return step{}, execenv.ErrConflict
+		}
 	}
-	if current.Kind == execenv.ProjectionFile && current.Version != m.ExpectedContentVersion {
-		return execenv.ErrConflict
-	}
+	delta := tree.Mutation{Path: m.Path, Kind: nodeKind(m.Kind), Expected: m.ExpectedContentVersion, Version: m.ResultingContentVersion, Overwrite: m.Overwrite}
 	switch m.Operation {
-	case execenv.ProjectionWrite:
-		body, err := s.content(m.Content)
-		if err != nil {
-			return err
+	case execenv.ProjectionCreate:
+		if _, duplicate := ids[m.EntryID]; exists || duplicate {
+			return step{}, execenv.ErrConflict
 		}
-		current.Content = body
-		current.Version = m.ResultingContentVersion
-		nodes[m.Path] = current
+		if err := requireParent(next.nodes, m.Path); err != nil {
+			return step{}, err
+		}
+		current = Node{EntryID: m.EntryID, Kind: m.Kind, Identity: rand.Text()}
+		if proof != nil {
+			current.Identity = proof.event.NodeIdentity
+		}
+		ids[m.EntryID] = struct{}{}
+		delta.Op = tree.OpCreate
+	case execenv.ProjectionWrite:
+		delta.Op = tree.OpReplace
 	case execenv.ProjectionMove, execenv.ProjectionRename:
 		if strings.HasPrefix(m.DestinationPath, m.Path+"/") {
-			return execenv.ErrConflict
+			return step{}, execenv.ErrConflict
 		}
-		if err := requireParent(nodes, m.DestinationPath); err != nil {
-			return err
+		if err := requireParent(next.nodes, m.DestinationPath); err != nil {
+			return step{}, err
 		}
-		moved := make(map[string]Node)
-		for name, node := range nodes {
-			if name == m.Path || strings.HasPrefix(name, m.Path+"/") {
-				destination := m.DestinationPath + strings.TrimPrefix(name, m.Path)
-				if execenv.ValidatePath(destination) != nil {
-					return execenv.ErrInvalid
-				}
-				if _, ok := nodes[destination]; ok {
-					return execenv.ErrConflict
-				}
-				moved[destination] = node
-			}
-		}
-		for name := range nodes {
-			if name == m.Path || strings.HasPrefix(name, m.Path+"/") {
-				delete(nodes, name)
-			}
-		}
-		maps.Copy(nodes, moved)
+		delta.Op, delta.From, delta.Path = tree.OpMove, m.Path, m.DestinationPath
 	case execenv.ProjectionDelete:
-		for name := range nodes {
-			if strings.HasPrefix(name, m.Path+"/") {
-				if m.Recursive == nil || !*m.Recursive {
-					return execenv.ErrConflict
-				}
-				delete(nodes, name)
-			}
+		delta.Op = tree.OpDelete
+		delta.Recursive = m.Recursive != nil && *m.Recursive
+		names := next.subtree(m.Path)
+		if len(names) > 1 && !delta.Recursive {
+			return step{}, execenv.ErrConflict
 		}
-		delete(nodes, m.Path)
+		for _, name := range names {
+			delete(ids, next.nodes[name].EntryID)
+		}
 	default:
-		return execenv.ErrInvalid
+		return step{}, execenv.ErrInvalid
 	}
-	return nil
+	if m.Content != nil {
+		body, err := s.content(m.Content)
+		if err != nil {
+			return step{}, err
+		}
+		current.Content, current.Version = body, m.ResultingContentVersion
+		delta.Content = body
+	}
+	if err := next.advance(delta, current); err != nil {
+		return step{}, err
+	}
+	return step{mutation: delta, node: current, echo: proof != nil, cursor: m.JournalCursor}, nil
 }
 
 func requireParent(nodes map[string]Node, name string) error {

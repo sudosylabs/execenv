@@ -11,9 +11,9 @@ import (
 )
 
 type step struct {
-	before, after map[string]Node
-	mutation      tree.Mutation
-	echo          bool
+	node     Node
+	mutation tree.Mutation
+	echo     bool
 	// cursor is the mutation's journal cursor.
 	cursor uint64
 }
@@ -22,6 +22,7 @@ type step struct {
 // against its position in the consecutive journal, before any disk write.
 // An overwriting mutation instead replaces what the guest left on its path.
 type Plan struct {
+	before map[string]Node
 	steps  []step
 	result *planResult
 }
@@ -65,60 +66,30 @@ func (p Plan) Prepare(actual *guesttree.Snapshot) (Prepared, error) {
 	if actual == nil {
 		return Prepared{}, execenv.ErrConflict
 	}
-	current := maps.Clone(actual.Nodes)
-	batch := tree.Batch{}
-	for _, step := range p.steps {
-		if step.echo {
-			continue
-		}
-		if step.mutation.Overwrite {
-			if err := checkOverwrite(current, step.before, step.mutation); err != nil {
+	baseline := workingTree[Node]{nodes: maps.Clone(p.before), identity: func(n Node) string { return n.Identity }}
+	current := workingTree[guesttree.Node]{nodes: maps.Clone(actual.Nodes), identity: func(n guesttree.Node) string { return n.Identity }}
+	var batch tree.Batch
+	for _, delta := range p.steps {
+		m := delta.mutation
+		if !delta.echo {
+			if err := checkActual(&current, &baseline, m); err != nil {
 				return Prepared{}, err
 			}
-			// What the guest left in the subtree is replaced: plan as if the
-			// projection's own subtree were there.
-			current = withBaseline(current, step.before, step.mutation.Path)
-		} else if err := checkActual(current, step.before, step.mutation); err != nil {
+			value := guesttree.Node{Identity: delta.node.Identity, Kind: delta.node.Kind, Content: delta.node.Content}
+			if err := current.advance(m, value); err != nil {
+				return Prepared{}, err
+			}
+			batch.Mutations = append(batch.Mutations, m)
+		}
+		// An echo advances the caller's baseline but must leave any later
+		// guest edits and identities untouched.
+		if err := baseline.advance(m, delta.node); err != nil {
 			return Prepared{}, err
 		}
-		before := physicalTree(current, step.before)
-		next, err := tree.Apply(before, tree.Batch{Mutations: []tree.Mutation{step.mutation}})
-		if err != nil {
-			return Prepared{}, err
-		}
-		identities := maps.Clone(current)
-		m := step.mutation
-		if m.Op == tree.OpMove {
-			for name, node := range current {
-				if name == m.From || strings.HasPrefix(name, m.From+"/") {
-					delete(identities, name)
-					identities[m.Path+strings.TrimPrefix(name, m.From)] = node
-				}
-			}
-		}
-		current = make(map[string]guesttree.Node, len(next))
-		for name, node := range next {
-			identity := identities[name].Identity
-			if name == m.Path && (m.Op == tree.OpCreate || m.Op == tree.OpReplace) {
-				identity = step.after[name].Identity
-			}
-			if identity == "" {
-				return Prepared{}, execenv.ErrLagged
-			}
-			kind := execenv.ProjectionFile
-			if node.Kind == tree.KindDirectory {
-				kind = execenv.ProjectionDirectory
-			}
-			current[name] = guesttree.Node{Identity: identity, Kind: kind, Content: node.Content}
-		}
-		batch.Mutations = append(batch.Mutations, m)
 	}
-	baseline := map[string]Node{}
-	if len(p.steps) > 0 {
-		baseline = p.steps[len(p.steps)-1].after
-	}
-	return Prepared{Tree: physicalTree(current, baseline), Guest: &guesttree.Snapshot{Nodes: current}, Batch: batch}, nil
+	return Prepared{Tree: physicalTree(current.nodes, baseline.nodes), Guest: &guesttree.Snapshot{Nodes: current.nodes}, Batch: batch}, nil
 }
+
 func physicalTree(nodes map[string]guesttree.Node, baseline map[string]Node) tree.Snapshot {
 	result := make(tree.Snapshot, len(nodes))
 	for name, node := range nodes {
@@ -139,76 +110,52 @@ func sameActual(actual guesttree.Node, expected Node) bool {
 }
 func under(name, root string) bool { return name == root || strings.HasPrefix(name, root+"/") }
 
-// checkOverwrite refuses an overwrite the guest's changes are not confined
-// to: its parent is gone or no longer a directory, a projected path moved
-// out from under it, or a projected path from elsewhere moved into it.
-func checkOverwrite(actual map[string]guesttree.Node, baseline map[string]Node, m tree.Mutation) error {
+// checkActual compares only the affected paths. A missing destination
+// parent must be rejected before publication, including for overwrites.
+func checkActual(actual *workingTree[guesttree.Node], baseline *workingTree[Node], m tree.Mutation) error {
 	if parent := path.Dir(m.Path); parent != "." {
-		node, ok := actual[parent]
-		if !ok || node.Kind != execenv.ProjectionDirectory {
+		if node, ok := actual.nodes[parent]; !ok || node.Kind != execenv.ProjectionDirectory {
 			return execenv.ErrConflict
 		}
 	}
-	outside := make(map[string]bool)
-	for name, node := range actual {
-		if !under(name, m.Path) {
-			outside[node.Identity] = true
-		}
-	}
-	projectedOutside := make(map[string]bool)
-	for name, node := range baseline {
-		if under(name, m.Path) {
-			if outside[node.Identity] {
+	if m.Overwrite {
+		// No projected identity can cross the replacement boundary.
+		for _, name := range baseline.subtree(m.Path) {
+			location := actual.location(baseline.nodes[name].Identity)
+			if location != "" && !under(location, m.Path) {
 				return execenv.ErrConflict
 			}
-		} else {
-			projectedOutside[node.Identity] = true
 		}
+		for _, name := range actual.subtree(m.Path) {
+			location := baseline.location(actual.nodes[name].Identity)
+			if location != "" && !under(location, m.Path) {
+				return execenv.ErrConflict
+			}
+		}
+		return nil
 	}
-	for name, node := range actual {
-		if under(name, m.Path) && projectedOutside[node.Identity] {
+	if m.Op == tree.OpCreate || m.Op == tree.OpMove {
+		if _, ok := actual.nodes[m.Path]; ok {
 			return execenv.ErrConflict
 		}
-	}
-	return nil
-}
-
-// withBaseline is actual with root's subtree replaced by the projection's.
-func withBaseline(actual map[string]guesttree.Node, baseline map[string]Node, root string) map[string]guesttree.Node {
-	out := make(map[string]guesttree.Node, len(actual))
-	for name, node := range actual {
-		if !under(name, root) {
-			out[name] = node
+		if m.Op == tree.OpCreate {
+			return nil
 		}
 	}
-	for name, node := range baseline {
-		if under(name, root) {
-			out[name] = guesttree.Node{Identity: node.Identity, Kind: node.Kind, Content: node.Content}
-		}
+	source := m.Path
+	if m.Op == tree.OpMove {
+		source = m.From
 	}
-	return out
-}
-
-func checkActual(actual map[string]guesttree.Node, baseline map[string]Node, m tree.Mutation) error {
-	affected := func(name string) bool {
-		for _, root := range []string{m.Path, m.From} {
-			if root != "" && (name == root || strings.HasPrefix(name, root+"/")) {
-				return true
-			}
-		}
-		return false
+	if !sameActual(actual.nodes[source], baseline.nodes[source]) {
+		return execenv.ErrConflict
 	}
-	for name, expected := range baseline {
-		if affected(name) {
-			node, ok := actual[name]
-			if !ok || !sameActual(node, expected) {
-				return execenv.ErrConflict
-			}
+	if m.Kind == tree.KindDirectory {
+		expected := baseline.subtree(source)
+		if len(actual.subtree(source)) != len(expected) {
+			return execenv.ErrConflict
 		}
-	}
-	for name := range actual {
-		if affected(name) {
-			if _, ok := baseline[name]; !ok {
+		for _, name := range expected {
+			if !sameActual(actual.nodes[name], baseline.nodes[name]) {
 				return execenv.ErrConflict
 			}
 		}

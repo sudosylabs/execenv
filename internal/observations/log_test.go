@@ -89,3 +89,57 @@ func TestCaptureValidationIsAtomicAndOverflowRetainsEvidence(t *testing.T) {
 		t.Fatal("overflow not reported at end of prefix")
 	}
 }
+
+func FuzzObservationCursors(f *testing.F) {
+	f.Add([]byte{0, 0, 0, 4, 5, 6, 7, 8, 9, 10, 11, 12})
+	f.Add([]byte{0, 1, 2, 255, 1, 7, 3, 1, 2, 4, 0})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		log := New("grant", "epoch")
+		var cursor, acked uint64
+		for _, op := range data[:min(256, len(data))] {
+			at := uint64(op>>2) % (cursor + 2)
+			switch op % 3 {
+			case 0:
+				if err := log.Append([]Captured{captured("body")}); err != nil {
+					t.Fatal(err)
+				}
+				cursor++
+			case 1:
+				err := log.Acknowledge(at)
+				if at > cursor {
+					if !errors.Is(err, execenv.ErrInvalid) {
+						t.Fatal("future ack accepted")
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				} else {
+					acked = max(acked, at)
+				}
+			case 2:
+				page, err := log.Page(at, 7)
+				switch {
+				case at < acked:
+					if !errors.Is(err, execenv.ErrLagged) {
+						t.Fatal("retired prefix visible")
+					}
+				case at > cursor:
+					if !errors.Is(err, execenv.ErrInvalid) {
+						t.Fatal("future page accepted")
+					}
+				default:
+					if err != nil || page.HostCursor != cursor || page.AcknowledgedHostCursor != acked || uint64(len(page.Observations)) != min(7, cursor-at) {
+						t.Fatalf("cursor mismatch: %v", err)
+					}
+					for i, event := range page.Observations {
+						if event.HostSequence != at+uint64(i)+1 {
+							t.Fatal("nonconsecutive page")
+						}
+					}
+				}
+			}
+			if log.Cursor() != cursor || uint64(len(log.events)) != cursor-acked {
+				t.Fatal("retained cursor mismatch")
+			}
+		}
+	})
+}
