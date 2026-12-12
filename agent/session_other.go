@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 
@@ -15,8 +16,9 @@ var signals = map[execenv.Signal]syscall.Signal{
 
 func newSession(*exec.Cmd) {}
 
-func signalSession(cmd *exec.Cmd, _ syscall.Signal) {
+func signalSession(cmd *exec.Cmd, _ syscall.Signal) error {
 	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
+		return cmd.Process.Kill()
 	}
+	return os.ErrProcessDone
 }

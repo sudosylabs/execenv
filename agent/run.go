@@ -686,7 +686,12 @@ func (s *server) SignalProcess(_ context.Context, req *connect.Request[guestv1.S
 	if s.procs[p.spec.Tag] != p || p.done() {
 		return nil, wire.Error(execenv.ErrClosed)
 	}
-	signalSession(p.cmd, sig)
+	if err := signalSession(p.cmd, sig); err != nil {
+		if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
+			return nil, wire.Error(execenv.ErrClosed)
+		}
+		return nil, wire.Error(execenv.ErrUnavailable)
+	}
 	return connect.NewResponse(&guestv1.Empty{}), nil
 }
 
@@ -712,7 +717,7 @@ func (s *server) stopAll() {
 	s.mu.Unlock()
 	for _, p := range procs {
 		if !p.done() {
-			signalSession(p.cmd, syscall.SIGKILL)
+			_ = signalSession(p.cmd, syscall.SIGKILL)
 		}
 	}
 	if s.workload != nil {
