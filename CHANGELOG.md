@@ -1,11 +1,47 @@
 # Changelog
 
-## Unreleased
+## v0.10.0
+
+### Changed
 
 - Remote protocol 5 is required on both ends. Upgrade clients and hosts
   together. Process release is mandatory. An epoch-scoped revoke leaves
   a replacement untouched. An unscoped revoke targets the current ID.
-- Rebuild guest images with the matching protocol 7 helper.
+- Guest protocol 7 requires rebuilt guest images. Drain the host, then
+  upgrade the daemon and installed images together.
+- Bootstrap installs managed releases directly and recovers an
+  interrupted upgrade by replaying or rolling it back. Installations made
+  by earlier installers are not migrated. A Firecracker pair already at
+  the managed path is kept only when it is a supported stable version.
+- Host status reports unsupported installations as invalid, and
+  readiness exposes bounded operational counters, timings and backlog
+  gauges.
+- Hosts bound artifact storage and reclaim only unreferenced catalog
+  generations. Staged and retained snapshots, template builds and
+  recovery headroom are budgeted up front.
+- Release disks are booted and probed on GitHub-hosted KVM runners
+  before signing. Each release records kernel provenance, SPDX
+  inventories, notices and a reviewed source archive.
+- Built and tested with Go 1.26.12.
+
+### Fixed
+
+- A suspended and resumed grant can reach the host over its network
+  link. Resume previously recreated the host interface with a new
+  address, so guest traffic to the host timed out.
+- Guest output is acknowledged in bounded windows at the delivered
+  offsets, and recovered process output matches what was delivered
+  before a restart.
+- Suspension keeps virtual CPUs paused while saving and publishes a thaw
+  only after it is durably confirmed.
+- Wall-time limits stay armed until cleanup of a lost or retired grant
+  succeeds, and process reservations are released only after the
+  process is confirmed dead.
+- Workspace uploads, renames and directory creation stay inside the
+  workspace, roll back on failure and never follow symlinks.
+- Subnets stay leased through suspension, recovery and cleanup.
+- Decoded messages are size-limited on both wires, and grant specs and
+  file streams are validated before any I/O.
 
 ## v0.9.1
 
