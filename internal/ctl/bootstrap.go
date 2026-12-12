@@ -160,6 +160,21 @@ func Bootstrap(opts Options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	var pair runtimePair
+	if opts.NoFetch {
+		pair, err = opts.prepareRuntime(existing.Runtime, existing.Supervisor)
+		if err != nil {
+			return err
+		}
+		if opts.Execenv == "" && !executable(opts.execenvPath()) {
+			return errors.New("offline bootstrap needs --execenv with a Linux amd64 daemon")
+		}
+	}
+	if opts.Execenv != "" {
+		if err := requireLinuxAMD64(opts.Execenv); err != nil {
+			return wrap("bootstrap", err)
+		}
+	}
 	lock, err := opts.lockConfig()
 	if err != nil {
 		return wrap("bootstrap", fmt.Errorf("lock host configuration: %w", err))
@@ -183,9 +198,11 @@ func Bootstrap(opts Options, stdout io.Writer) error {
 	if err := os.MkdirAll(opts.unitDir(), 0o755); err != nil {
 		return wrap("bootstrap", err)
 	}
-	pair, err := opts.prepareRuntime(existing.Runtime, existing.Supervisor)
-	if err != nil {
-		return err
+	if !opts.NoFetch {
+		pair, err = opts.prepareRuntime(existing.Runtime, existing.Supervisor)
+		if err != nil {
+			return err
+		}
 	}
 	changed := !first && (existing.Runtime != pair.runtime || existing.Supervisor != pair.supervisor)
 	active := false
@@ -256,11 +273,11 @@ func Bootstrap(opts Options, stdout io.Writer) error {
 // findMkfs locates the ext4 formatter every grant's workspace disk needs.
 func findMkfs(opts Options) (string, error) {
 	name := cmp.Or(opts.Mkfs, mkfsName)
-	found, err := exec.LookPath(name)
+	found, err := hostplatform.LookBinary(opts.Mkfs, mkfsName)
 	if err != nil {
 		return "", fmt.Errorf("%s is missing or not executable; workspace disks need %s (install e2fsprogs)", name, mkfsName)
 	}
-	return filepath.Abs(found)
+	return found, nil
 }
 
 func installExecenv(opts Options) error {

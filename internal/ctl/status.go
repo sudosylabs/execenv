@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/hostplatform"
 )
 
 // Status reports isolation device usability, unit state, the daemon's drain
@@ -35,6 +36,15 @@ func Status(opts Options, stdout io.Writer) error {
 			mkfs = "ok"
 		}
 		fmt.Fprintf(stdout, "mkfs=%s\n", mkfs)
+		for _, check := range []struct{ label, path, fallback string }{
+			{"runtime", doc.Runtime, runtimeName}, {"supervisor", doc.Supervisor, supervisorName},
+		} {
+			state := "missing"
+			if _, err := hostplatform.LookBinary(check.path, check.fallback); err == nil {
+				state = "executable"
+			}
+			fmt.Fprintf(stdout, "%s=%s\n", check.label, state)
+		}
 		fmt.Fprintf(stdout, "unit=%s\n", unit)
 		fmt.Fprintln(stdout, daemonSummary(opts))
 		fmt.Fprintf(stdout, "installed=%s\n", joinIDs(installedIDs(opts)))
