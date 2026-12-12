@@ -1,8 +1,11 @@
 package journal
 
 import (
+	"errors"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -60,4 +63,20 @@ func TestIdleExpiryAndRejectedRegistrationReclaimBodies(t *testing.T) {
 			t.Fatal("unregistered body retained")
 		}
 	})
+}
+
+func TestQuotaReceiveCollectsUnreferencedBodiesBeforeReturning(t *testing.T) {
+	j := New(t.TempDir(), testStore(t), nil, nil)
+	defer j.Close()
+	orphan, err := j.store.Put(strings.NewReader("old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited := iotest.ErrReader(syscall.ENOSPC)
+	if _, err := j.Receive(limited); !errors.Is(err, execenv.ErrQuota) {
+		t.Fatalf("quota: %v", err)
+	}
+	if j.store.Has(orphan) {
+		t.Fatal("unreferenced data survived quota rejection")
+	}
 }

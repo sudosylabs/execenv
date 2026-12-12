@@ -98,7 +98,15 @@ func (j *Journal) Stopped(ctx context.Context, effect func() error) error {
 
 // Receive stores a body. It needs no lock: Upload then registers it.
 func (j *Journal) Receive(body io.Reader) (content.Blob, error) {
-	return j.store.PutPinned(body)
+	blob, err := j.store.PutPinned(body)
+	if errors.Is(err, execenv.ErrQuota) {
+		// Expired or abandoned files can prevent the next registration.
+		// The stream may have advanced, so leave a clean retry to its owner.
+		j.gc.Lock()
+		defer j.gc.Unlock()
+		j.sweepLocked()
+	}
+	return blob, err
 }
 
 // Release ends the receive pin after successful or failed registration.
@@ -186,6 +194,9 @@ func (j *Journal) Body(fence execenv.ProjectionFence, ref execenv.ContentReferen
 		for name, node := range snapshot.Nodes {
 			if node.Identity != identity {
 				continue
+			}
+			if node.Content != blob {
+				return nil
 			}
 			info, err := root.Lstat(name)
 			full := filepath.Join(j.home, filepath.FromSlash(name))
