@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Go-1.26.11+-00ADD8?logo=go&logoColor=white" alt="Go 1.26.11+" />
+  <img src="https://img.shields.io/badge/Go-1.26.12+-00ADD8?logo=go&logoColor=white" alt="Go 1.26.12+" />
   <img src="https://img.shields.io/badge/linux%2Famd64-host-1793D1?logo=linux&logoColor=white" alt="linux/amd64 host" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-6D28D9" alt="Apache 2.0 license" /></a>
 </p>

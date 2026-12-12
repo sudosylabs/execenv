@@ -36,7 +36,7 @@ Use a branch name that describes the outcome, such as `feat/observation-lag`,
 
 You need:
 
-- Go 1.26.11 or newer (see `go.mod`)
+- Go 1.26.12 or newer (see `go.mod`)
 - GNU Make
 - A POSIX shell
 
