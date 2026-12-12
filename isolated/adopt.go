@@ -54,6 +54,8 @@ func (h *Host) recover(ctx context.Context) (result error) {
 			}
 			adopted[id] = inst
 			keep = append(keep, s.Machine)
+		} else if !errors.Is(err, execenv.ErrLost) {
+			return err
 		}
 	}
 	if cleaner, ok := h.launch.(staleCleaner); ok {

@@ -291,12 +291,19 @@ func (l *processLauncher) Start(ctx context.Context, req startRequest) (instance
 // Adopt takes over a machine a previous host started. It is the same
 // machine only if its pid still runs with the start time recorded.
 func (l *processLauncher) Adopt(_ context.Context, m machine) (instance, error) {
-	if start, ok := procStart(m.PID); !ok || start != m.Start || m.PID <= 0 {
+	if m.PID <= 0 || m.Start == 0 {
+		return nil, execenv.ErrLost
+	}
+	start, err := processStart(m.PID)
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return nil, errors.Join(execenv.ErrUnavailable, err)
+	}
+	if err != nil || start != m.Start {
 		return nil, execenv.ErrLost
 	}
 	att, err := m.Net.attach()
 	if err != nil {
-		return nil, execenv.ErrLost
+		return nil, errors.Join(execenv.ErrUnavailable, err)
 	}
 	l.uids.claim(m.UID)
 	release := []func() error{

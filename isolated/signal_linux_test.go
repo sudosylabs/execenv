@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sudosylabs/execenv"
+	"golang.org/x/sys/unix"
 )
 
 func TestProcessSuspensionAcknowledgement(t *testing.T) {
@@ -113,11 +114,39 @@ func TestVerifiedPIDRefusesChangedIdentity(t *testing.T) {
 		t.Fatal("cannot read test process identity")
 	}
 	called := false
-	fd, err := openVerifiedPID(pid, start, func(int) (uint64, bool) {
+	fd, err := openVerifiedPID(pid, start, func(int) (uint64, error) {
 		called = true
-		return start + 1, true
+		return start + 1, nil
 	})
 	if fd != -1 || !errors.Is(err, os.ErrProcessDone) || !called {
 		t.Fatalf("changed process identity returned fd=%d err=%v", fd, err)
 	}
+}
+
+func TestObservationFailureDoesNotProveDeath(t *testing.T) {
+	pid := os.Getpid()
+	start, err := processStart(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cause := range []error{unix.EACCES, unix.EIO, unix.EMFILE} {
+		fd, err := openVerifiedPID(pid, start, func(int) (uint64, error) { return 0, cause })
+		if fd != -1 || !errors.Is(err, cause) || gone(err) {
+			t.Fatalf("indeterminate identity: %v", err)
+		}
+	}
+	for _, event := range []int16{unix.POLLERR, unix.POLLNVAL, unix.POLLHUP, 0, unix.POLLIN} {
+		dead := pollDeath(0, func(p []unix.PollFd, _ int) (int, error) { p[0].Revents = event; return 1, nil })
+		if dead != (event == unix.POLLIN) {
+			t.Errorf("event %d: dead=%v", event, dead)
+		}
+	}
+	if pollDeath(0, func([]unix.PollFd, int) (int, error) { return -1, unix.EIO }) {
+		t.Fatal("poll error treated as exit")
+	}
+	fd, err := openVerifiedPID(pid, start, processStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unix.Close(fd)
 }

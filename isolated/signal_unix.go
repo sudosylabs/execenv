@@ -18,7 +18,7 @@ import (
 // SIGSTOP applies to the entire thread group, including every execution
 // thread. A successful signal send is not a suspension acknowledgement.
 func signalProcess(ctx context.Context, pid int, start uint64, pause bool) error {
-	fd, err := openVerifiedPID(pid, start, procStart)
+	fd, err := openVerifiedPID(pid, start, processStart)
 	if err != nil {
 		return errors.Join(execenv.ErrUnavailable, err)
 	}
@@ -57,7 +57,7 @@ func signalProcess(ctx context.Context, pid int, start uint64, pause bool) error
 }
 
 func killProcess(pid int, start uint64) error {
-	fd, err := openVerifiedPID(pid, start, procStart)
+	fd, err := openVerifiedPID(pid, start, processStart)
 	if errors.Is(err, os.ErrProcessDone) || errors.Is(err, unix.ESRCH) {
 		return nil
 	}

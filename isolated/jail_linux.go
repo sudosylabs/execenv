@@ -84,20 +84,32 @@ func signalJailed(pool *jailUIDs, keep map[int]bool) (int, error) {
 			continue
 		}
 		file := filepath.Join("/proc", entry.Name(), "status")
-		uid, ok := procUID(file)
-		if !ok || !pool.contains(uid) || keep[uid] {
+		uid, err := readUID(file)
+		if gone(err) {
 			continue
 		}
-		start, ok := procStart(pid)
-		if !ok {
+		if err != nil {
+			return found, err
+		}
+		if !pool.contains(uid) || keep[uid] {
 			continue
 		}
-		fd, err := openVerifiedPID(pid, start, func(pid int) (uint64, bool) {
-			currentUID, ok := procUID(file)
-			if !ok || currentUID != uid {
-				return 0, false
+		start, err := processStart(pid)
+		if gone(err) {
+			continue
+		}
+		if err != nil {
+			return found, err
+		}
+		fd, err := openVerifiedPID(pid, start, func(pid int) (uint64, error) {
+			currentUID, err := readUID(file)
+			if err != nil {
+				return 0, err
 			}
-			return procStart(pid)
+			if currentUID != uid {
+				return 0, os.ErrProcessDone
+			}
+			return processStart(pid)
 		})
 		if errors.Is(err, os.ErrProcessDone) || errors.Is(err, unix.ESRCH) {
 			continue
@@ -116,28 +128,35 @@ func signalJailed(pool *jailUIDs, keep map[int]bool) (int, error) {
 }
 
 func procUID(status string) (int, bool) {
+	uid, err := readUID(status)
+	return uid, err == nil
+}
+func readUID(status string) (int, error) {
 	f, err := os.Open(status)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, os.ErrProcessDone
+	}
 	if err != nil {
-		return 0, false
+		return 0, err
 	}
 	defer f.Close()
 	scan := bufio.NewScanner(f)
 	for scan.Scan() {
 		line := scan.Text()
 		if strings.HasPrefix(line, "State:") && strings.Contains(line, "Z (zombie)") {
-			return 0, false
+			return 0, os.ErrProcessDone
 		}
 		if !strings.HasPrefix(line, "Uid:") {
 			continue
 		}
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
-			return 0, false
+			return 0, unix.EIO
 		}
 		uid, err := strconv.Atoi(fields[1])
-		return uid, err == nil
+		return uid, err
 	}
-	return 0, false
+	return 0, unix.EIO
 }
 
 // removeJailCgroups removes the empty per-jail cgroups the supervisor may
