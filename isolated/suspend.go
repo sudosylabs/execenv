@@ -39,6 +39,7 @@ func (e *environment) suspend(ctx context.Context, done execenv.ControlReceipt) 
 	e.mu.Lock()
 	inst, client := e.inst, e.client
 	s, ok := inst.(saver)
+	ok = ok && !e.legacyPause
 	var deadlines map[string]procs.Deadlines
 	if ok {
 		// Save can break the link. Preserve any pending deadline before
@@ -146,6 +147,19 @@ func (e *environment) resume(ctx context.Context, fence execenv.ProjectionFence)
 			return fail(err)
 		}
 	}
+	// Failures before this checkpoint (including failed capacity admission)
+	// leave the pair reusable. Thereafter an interrupted launch is terminal.
+	advanced := false
+	checkpoint := func(m machine) error {
+		state := e.snapshotState(execenv.ControlReceipt{Fence: fence, State: execenv.ControlRunning})
+		state.Restoring = true
+		state.Machine = m
+		if err := e.writeState(state); err != nil {
+			return err
+		}
+		advanced = true
+		return nil
+	}
 	inst, err := h.launch.Start(ctx, startRequest{
 		ID:        e.id,
 		Kernel:    e.image.Kernel,
@@ -156,9 +170,18 @@ func (e *environment) resume(ctx context.Context, fence execenv.ProjectionFence)
 		Limits:    e.spec.Limits,
 		Attach:    att,
 		Epoch:     e.control.Epoch(),
-		Restore:   &restoreFrom{Dir: e.suspendDir(), Own: true},
+		Restore:   &restoreFrom{Dir: e.suspendDir(), Own: true, beforeResume: checkpoint},
 	})
 	if err != nil {
+		if advanced {
+			e.mu.Lock()
+			e.restoreFailed = true
+			e.suspended = false
+			e.inst = inst
+			e.mu.Unlock()
+			go h.lose(e, nil)
+			return errors.Join(err, execenv.ErrLost)
+		}
 		if inst != nil {
 			e.mu.Lock()
 			e.inst = inst

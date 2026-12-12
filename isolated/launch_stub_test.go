@@ -251,6 +251,11 @@ func (l *recordingLauncher) Start(ctx context.Context, req startRequest) (instan
 		return nil, l.fail
 	}
 	if req.Restore != nil && !req.Restore.Start {
+		if req.Restore.beforeResume != nil {
+			if err := req.Restore.beforeResume(machine{}); err != nil {
+				return nil, err
+			}
+		}
 		for _, inst := range l.instances {
 			inst.mu.Lock()
 			if inst.saved == req.Restore.Dir {

@@ -31,14 +31,15 @@ type environment struct {
 	timer   *lifetime.Timer
 	// public is what callers hold: the environment, watched for activity
 	// when the grant has a timeout.
-	public  execenv.Env
-	inst    instance
-	attach  *netAttach
-	client  *agent.Client
-	treeDir string
-	frozen  bool
-	paused  bool
-	revoked bool
+	public      execenv.Env
+	inst        instance
+	attach      *netAttach
+	client      *agent.Client
+	treeDir     string
+	frozen      bool
+	paused      bool
+	legacyPause bool
+	revoked     bool
 	// lost is set when the machine ended without a revoke. It implies
 	// revoked: the environment is gone, but calls report ErrLost.
 	lost bool
@@ -58,6 +59,7 @@ type environment struct {
 	// thaw restores it.
 	suspended       bool
 	discardSnapshot bool
+	restoreFailed   bool // an interrupted resume may already have advanced the disk
 	// limitsDirty forces reconciliation after a monitor may have applied a
 	// subset of an update or lost its response.
 	limitsDirty bool
@@ -198,6 +200,7 @@ func (e *environment) freeze(ctx context.Context) error {
 	}
 	e.mu.Lock()
 	e.paused = true
+	e.legacyPause = false
 	e.mu.Unlock()
 	// A stopped instance is contained even if its agent link failed. Recovery
 	// still requires a successful agent acknowledgement before opening I/O.
@@ -213,6 +216,10 @@ func (e *environment) thaw(ctx context.Context, fence execenv.ProjectionFence) e
 		err := e.guard("thaw")
 		e.mu.Unlock()
 		return err
+	}
+	if e.restoreFailed {
+		e.mu.Unlock()
+		return execenv.ErrLost
 	}
 	client, inst, frozen, pending, suspended := e.client, e.inst, e.frozen, e.adoptPending, e.suspended
 	e.mu.Unlock()
@@ -231,7 +238,16 @@ func (e *environment) thaw(ctx context.Context, fence execenv.ProjectionFence) e
 	if inst == nil || (client == nil && !pending) {
 		return execenv.Error("thaw", execenv.ErrUnavailable)
 	}
-	if err := inst.Resume(ctx); err != nil {
+	e.mu.Lock()
+	legacy := e.legacyPause
+	e.mu.Unlock()
+	var resumeErr error
+	if p, ok := inst.(*processInstance); legacy && ok {
+		resumeErr = p.signalMonitor(ctx, false)
+	} else {
+		resumeErr = inst.Resume(ctx)
+	}
+	if err := resumeErr; err != nil {
 		return e.recontainThaw(inst, err)
 	}
 	e.mu.Lock()
@@ -303,6 +319,7 @@ func (e *environment) recontainThaw(inst instance, err error) error {
 	pauseErr := inst.Pause(ctx)
 	e.mu.Lock()
 	e.paused = pauseErr == nil
+	e.legacyPause = false
 	e.mu.Unlock()
 	if pauseErr != nil {
 		stopCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)

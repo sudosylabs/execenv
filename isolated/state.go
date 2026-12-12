@@ -30,14 +30,17 @@ type grantState struct {
 	// recorded Spec still holds the last confirmed limits.
 	LimitsDirty bool `json:"limits_dirty,omitempty"`
 	// Paused says the machine is stopped under a confirmed freeze.
-	Paused  bool    `json:"paused,omitempty"`
-	Machine machine `json:"machine"`
+	SnapshotReady bool    `json:"snapshot_ready,omitempty"`
+	Paused        bool    `json:"paused,omitempty"`
+	Machine       machine `json:"machine"`
 	// Lost marks a grant whose machine ended without a revoke; it stays
 	// lost across restarts until the caller revokes it.
 	Lost bool `json:"lost,omitempty"`
 	// Suspended says the grant's machine is saved in its grant directory
 	// and not running.
 	Suspended bool `json:"suspended,omitempty"`
+	// Restoring is durable before execution can advance the saved disk.
+	Restoring bool `json:"restoring,omitempty"`
 }
 
 // machine finds a grant's machine again. PID and Start name the monitor
