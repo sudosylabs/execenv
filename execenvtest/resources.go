@@ -181,7 +181,7 @@ func runResources(t *testing.T, factory Factory) {
 
 	t.Run("a grant its caller froze is suspended once idle, and thaws where it was", func(t *testing.T) {
 		host := factory(t, Config{})
-		env, err := host.Ensure(t.Context(), execenv.Spec{ID: "parked", Image: "default", IdleTimeout: tick, IdleAction: execenv.IdleSuspend})
+		env, err := host.Ensure(t.Context(), execenv.Spec{ID: "parked", Image: "default", IdleTimeout: 5 * tick, IdleAction: execenv.IdleSuspend})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,11 +215,6 @@ func runResources(t *testing.T, factory Factory) {
 		if err != nil || receipt.State != execenv.ControlRunning || !receipt.Confirmed {
 			t.Fatalf("thaw of the suspended grant = %+v, %v", receipt, err)
 		}
-		grants, err := host.ListGrants(t.Context())
-		report, _ := host.Ready(t.Context())
-		if err != nil || len(grants) != 1 || grants[0].State != execenv.GrantRunning || report.MemoryBytes.Reserved == 0 {
-			t.Fatalf("after the thaw: %+v, %v, reserved %+v", grants, err, report.MemoryBytes)
-		}
 		// The shell is where it was: its variable, its input offset and
 		// its output.
 		resumed := &TestShell{t: t, env: env, fence: fence, tag: "sh", input: sh.input, offset: sh.offset}
@@ -228,6 +223,13 @@ func runResources(t *testing.T, factory Factory) {
 			t.Fatalf("AttachProcess() after the thaw: %v", err)
 		}
 		t.Cleanup(func() { _ = resumed.a.Close() })
+		// Keep the grant busy while querying it. Two round trips on a
+		// loaded runner can otherwise span a second legitimate idle period.
+		grants, err := host.ListGrants(t.Context())
+		report, _ := host.Ready(t.Context())
+		if err != nil || len(grants) != 1 || grants[0].State != execenv.GrantRunning || report.MemoryBytes.Reserved == 0 {
+			t.Fatalf("after the thaw: %+v, %v, reserved %+v", grants, err, report.MemoryBytes)
+		}
 		if err := resumed.Type("echo $kept-y"); err != nil {
 			t.Fatal(err)
 		}

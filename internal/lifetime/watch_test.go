@@ -59,3 +59,33 @@ func TestTimedOutReadKeepsAttachmentIdleHold(t *testing.T) {
 		}
 	})
 }
+
+type slowRecovery struct{ execenv.Env }
+
+func (slowRecovery) Control(context.Context, execenv.ControlRequest) (execenv.ControlReceipt, error) {
+	time.Sleep(2 * time.Minute)
+	return execenv.ControlReceipt{State: execenv.ControlRunning, Confirmed: true}, nil
+}
+
+func TestRecoveryGetsAFullIdleInterval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		expired := make(chan Reason, 4)
+		timer := New(func(r Reason) { expired <- r })
+		defer timer.Stop()
+		timer.Start(0, time.Minute)
+		env := Watch(slowRecovery{}, timer)
+		if _, err := env.Control(t.Context(), execenv.ControlRequest{State: execenv.ControlRunning}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(59 * time.Second)
+		synctest.Wait()
+		if len(expired) != 0 {
+			t.Fatal("suspended during or immediately after recovery")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(expired) != 1 {
+			t.Fatal("deadline not rearmed")
+		}
+	})
+}
