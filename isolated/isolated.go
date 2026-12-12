@@ -132,7 +132,7 @@ func configuredHost(cfg Config, probe func() error, launch launcher, attach atta
 		}
 		shapes[s.Name] = true
 	}
-	pool, err := capacity.New(cfg.Capacity, cfg.Defaults, cfg.GrantMax)
+	pool, err := machinePool(&cfg)
 	if err != nil {
 		return nil, execenv.Error("isolated", err)
 	}
@@ -300,6 +300,9 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 		return nil, execenv.Error("ensure", err)
 	}
 	spec.Resources = h.pool.Resolve(spec.Resources)
+	if spec.Resources.MemoryBytes%(1<<20) != 0 {
+		return nil, execenv.Error("ensure", execenv.ErrInvalid)
+	}
 	spec.Labels = maps.Clone(spec.Labels)
 	h.mu.Lock()
 	if env, call, err := h.occupiedLocked(spec); env != nil || call != nil || err != nil {
