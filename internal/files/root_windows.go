@@ -13,7 +13,7 @@ import (
 
 const nonblock = 0
 
-func renameAt(from *os.File, old string, to *os.File, newName string) error {
+func renameAt(from *os.File, old string, to *os.File, newName string, exclusive bool) error {
 	for _, name := range []string{old, newName} {
 		if !filepath.IsLocal(name) || name == "." || strings.ContainsAny(name, ":/\\") {
 			return execenv.ErrInvalid
@@ -51,9 +51,13 @@ func renameAt(from *os.File, old string, to *os.File, newName string) error {
 	if len(target) > len(info.Destination) {
 		return execenv.ErrInvalid
 	}
-	info.Replace = true
+	info.Replace = !exclusive
 	info.Directory = windows.Handle(to.Fd())
 	info.NameBytes = uint32((len(target) - 1) * 2)
 	copy(info.Destination[:], target)
-	return windows.NtSetInformationFile(handle, &status, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), windows.FileRenameInformation)
+	err = windows.NtSetInformationFile(handle, &status, (*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), windows.FileRenameInformation)
+	if err == windows.STATUS_OBJECT_NAME_COLLISION {
+		return execenv.ErrConflict
+	}
+	return err
 }

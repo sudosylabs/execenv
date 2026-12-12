@@ -12,13 +12,14 @@ import (
 	"github.com/sudosylabs/execenv"
 	execenvv1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
 	"github.com/sudosylabs/execenv/internal/gen/execenv/v1/execenvv1connect"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/internal/wire"
 	"github.com/sudosylabs/execenv/memory"
 )
 
 func serveToken(t *testing.T, token string) string {
 	t.Helper()
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(1)})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,11 +43,11 @@ func TestWrongTokenIsRefused(t *testing.T) {
 	}
 }
 
-func TestHelloRefusesAFeatureTheHostDoesNotOffer(t *testing.T) {
+func TestHelloRefusesAnotherProtocol(t *testing.T) {
 	addr := serveToken(t, "secret")
 	client, _ := httpClient(Config{Address: addr, Security: SecurityInsecureLocal, Token: []byte("secret")}, interactiveStreamWindow)
 	host := execenvv1connect.NewHostServiceClient(client, "http://"+addr)
-	_, err := host.Hello(context.Background(), connect.NewRequest(&execenvv1.HelloRequest{RequiredFeatures: []string{FeatureJournal, "teleport"}}))
+	_, err := host.Hello(context.Background(), connect.NewRequest(&execenvv1.HelloRequest{Protocol: protocol + 1}))
 	if !errors.Is(wire.HostError("hello", err), execenv.ErrFeature) {
 		t.Fatalf("Hello() error = %v, want ErrFeature", err)
 	}
@@ -55,13 +56,13 @@ func TestHelloRefusesAFeatureTheHostDoesNotOffer(t *testing.T) {
 		t.Fatal("refusal carries no detail")
 	}
 	value, _ := cerr.Details()[0].Value()
-	if detail, ok := value.(*execenvv1.ErrorDetail); !ok || detail.GetFeature() != "teleport" {
-		t.Fatalf("detail = %v, want feature teleport", value)
+	if detail, ok := value.(*execenvv1.ErrorDetail); !ok || detail.GetSentinel() != "feature" {
+		t.Fatalf("detail = %v, want protocol mismatch", value)
 	}
 }
 
 func TestAuthTimeoutClosesSilentConnection(t *testing.T) {
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}})
 	if err != nil {
 		t.Fatal(err)
 	}

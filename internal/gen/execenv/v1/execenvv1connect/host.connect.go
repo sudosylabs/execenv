@@ -9,6 +9,7 @@ import (
 	context "context"
 	errors "errors"
 	v1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
+	rpclimits "github.com/sudosylabs/execenv/internal/rpclimits"
 	http "net/http"
 	strings "strings"
 )
@@ -59,9 +60,7 @@ const (
 
 // HostServiceClient is a client for the execenv.v1.HostService service.
 type HostServiceClient interface {
-	// Hello is the first call a client makes. It names the features the
-	// client needs; the host refuses with failed_precondition and an
-	// ErrorDetail naming the first one it does not offer.
+	// Both ends require the same protocol version before using the host.
 	Hello(context.Context, *connect.Request[v1.HelloRequest]) (*connect.Response[v1.HelloResponse], error)
 	GetReport(context.Context, *connect.Request[v1.GetReportRequest]) (*connect.Response[v1.Report], error)
 	// EnsureGrant creates the grant named by the spec, or returns it when it
@@ -96,67 +95,67 @@ func NewHostServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 	baseURL = strings.TrimRight(baseURL, "/")
 	hostServiceMethods := v1.File_execenv_v1_host_proto.Services().ByName("HostService").Methods()
 	return &hostServiceClient{
-		hello: connect.NewClient[v1.HelloRequest, v1.HelloResponse](
+		hello: rpclimits.NewClient[v1.HelloRequest, v1.HelloResponse](
 			httpClient,
 			baseURL+HostServiceHelloProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("Hello")),
 			connect.WithClientOptions(opts...),
 		),
-		getReport: connect.NewClient[v1.GetReportRequest, v1.Report](
+		getReport: rpclimits.NewClient[v1.GetReportRequest, v1.Report](
 			httpClient,
 			baseURL+HostServiceGetReportProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("GetReport")),
 			connect.WithClientOptions(opts...),
 		),
-		ensureGrant: connect.NewClient[v1.EnsureGrantRequest, v1.EnsureGrantResponse](
+		ensureGrant: rpclimits.NewClient[v1.EnsureGrantRequest, v1.EnsureGrantResponse](
 			httpClient,
 			baseURL+HostServiceEnsureGrantProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("EnsureGrant")),
 			connect.WithClientOptions(opts...),
 		),
-		revokeGrant: connect.NewClient[v1.RevokeGrantRequest, v1.RevokeGrantResponse](
+		revokeGrant: rpclimits.NewClient[v1.RevokeGrantRequest, v1.RevokeGrantResponse](
 			httpClient,
 			baseURL+HostServiceRevokeGrantProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("RevokeGrant")),
 			connect.WithClientOptions(opts...),
 		),
-		putSeed: connect.NewClient[v1.PutSeedRequest, v1.Seed](
+		putSeed: rpclimits.NewClient[v1.PutSeedRequest, v1.Seed](
 			httpClient,
 			baseURL+HostServicePutSeedProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("PutSeed")),
 			connect.WithClientOptions(opts...),
 		),
-		listSeeds: connect.NewClient[v1.ListSeedsRequest, v1.ListSeedsResponse](
+		listSeeds: rpclimits.NewClient[v1.ListSeedsRequest, v1.ListSeedsResponse](
 			httpClient,
 			baseURL+HostServiceListSeedsProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("ListSeeds")),
 			connect.WithClientOptions(opts...),
 		),
-		deleteSeed: connect.NewClient[v1.DeleteSeedRequest, v1.DeleteSeedResponse](
+		deleteSeed: rpclimits.NewClient[v1.DeleteSeedRequest, v1.DeleteSeedResponse](
 			httpClient,
 			baseURL+HostServiceDeleteSeedProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("DeleteSeed")),
 			connect.WithClientOptions(opts...),
 		),
-		listGrants: connect.NewClient[v1.ListGrantsRequest, v1.ListGrantsResponse](
+		listGrants: rpclimits.NewClient[v1.ListGrantsRequest, v1.ListGrantsResponse](
 			httpClient,
 			baseURL+HostServiceListGrantsProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("ListGrants")),
 			connect.WithClientOptions(opts...),
 		),
-		waitGrant: connect.NewClient[v1.WaitGrantRequest, v1.GrantInfo](
+		waitGrant: rpclimits.NewClient[v1.WaitGrantRequest, v1.GrantInfo](
 			httpClient,
 			baseURL+HostServiceWaitGrantProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("WaitGrant")),
 			connect.WithClientOptions(opts...),
 		),
-		watchGrant: connect.NewClient[v1.WatchGrantRequest, v1.GrantInfo](
+		watchGrant: rpclimits.NewClient[v1.WatchGrantRequest, v1.GrantInfo](
 			httpClient,
 			baseURL+HostServiceWatchGrantProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("WatchGrant")),
 			connect.WithClientOptions(opts...),
 		),
-		watchHost: connect.NewClient[v1.WatchHostRequest, v1.HostEvent](
+		watchHost: rpclimits.NewClient[v1.WatchHostRequest, v1.HostEvent](
 			httpClient,
 			baseURL+HostServiceWatchHostProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("WatchHost")),
@@ -237,9 +236,7 @@ func (c *hostServiceClient) WatchHost(ctx context.Context, req *connect.Request[
 
 // HostServiceHandler is an implementation of the execenv.v1.HostService service.
 type HostServiceHandler interface {
-	// Hello is the first call a client makes. It names the features the
-	// client needs; the host refuses with failed_precondition and an
-	// ErrorDetail naming the first one it does not offer.
+	// Both ends require the same protocol version before using the host.
 	Hello(context.Context, *connect.Request[v1.HelloRequest]) (*connect.Response[v1.HelloResponse], error)
 	GetReport(context.Context, *connect.Request[v1.GetReportRequest]) (*connect.Response[v1.Report], error)
 	// EnsureGrant creates the grant named by the spec, or returns it when it

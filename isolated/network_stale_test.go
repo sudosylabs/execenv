@@ -64,7 +64,7 @@ func TestStaleGrantNATDeletesOnlyGrantMasquerade(t *testing.T) {
 func TestPlannedOctetsStayInsideStaleRange(t *testing.T) {
 	t.Parallel()
 	for i := range 2000 {
-		att := planAttach(executionID(i), nil)
+		att := planSubnet(executionID(i), uint8(firstSubnet+i%subnetCount), nil)
 		octet := strings.Split(att.HostIP, ".")[2]
 		line := "-A POSTROUTING -s 169.254." + octet + ".0/30 -d 10.0.0.5/32 -j MASQUERADE"
 		if _, ok := staleGrantNAT(line); !ok || !staleGrantDev(att.Dev) {

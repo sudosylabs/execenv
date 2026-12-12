@@ -9,10 +9,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/sudosylabs/execenv"
@@ -37,6 +38,7 @@ type Barrier interface {
 // An uncertain disk mutation poisons the barrier until guest teardown.
 type Journal struct {
 	home     string
+	files    *files.FS
 	store    *content.Store
 	barrier  Barrier
 	state    *projection.State
@@ -48,6 +50,13 @@ type Journal struct {
 	walked   time.Time
 	// unsettled is set when the last capture met changes still under way.
 	unsettled bool
+	// afterDisk is an optional failure point after each disk mutation.
+	afterDisk func(tree.Mutation) error
+	// gc serializes the expiry callback with changes to upload ownership,
+	// including the full disk transaction that consumes an upload.
+	gc     sync.Mutex
+	expiry *time.Timer
+	closed bool
 }
 
 // New journals home, keeping bodies in store, which must not be under home.
@@ -56,9 +65,56 @@ func New(home string, store *content.Store, barrier Barrier, own func(string) er
 	return &Journal{home: home, store: store, barrier: barrier, state: projection.New(), own: own}
 }
 
+// ShareFiles makes plain reads and publication mutually exclusive with
+// projection commits. Both use the workspace path on the staging mount.
+func (j *Journal) ShareFiles(f *files.FS) {
+	j.files = f
+	j.home = f.Home()
+}
+
+func (j *Journal) project(ctx context.Context, effect func() error) error {
+	if j.files == nil {
+		return j.barrier.Stopped(ctx, effect)
+	}
+	return j.files.Exclusive(func() error { return j.barrier.Stopped(ctx, effect) })
+}
+
+// Stopped runs a plain file commit under the workload barrier. Ordinary
+// conflicts leave the disk intact. A failed rollback poisons the barrier.
+func (j *Journal) Stopped(ctx context.Context, effect func() error) error {
+	var result error
+	err := j.barrier.Stopped(ctx, func() error {
+		result = effect()
+		if errors.Is(result, files.ErrUncertain) {
+			return result
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return result
+}
+
 // Receive stores a body. It needs no lock: Upload then registers it.
 func (j *Journal) Receive(body io.Reader) (content.Blob, error) {
-	return j.store.Put(body)
+	blob, err := j.store.PutPinned(body)
+	if errors.Is(err, execenv.ErrQuota) {
+		// Expired or abandoned files can prevent the next registration.
+		// The stream may have advanced, so leave a clean retry to its owner.
+		j.gc.Lock()
+		defer j.gc.Unlock()
+		j.sweepLocked()
+	}
+	return blob, err
+}
+
+// Release ends the receive pin after successful or failed registration.
+func (j *Journal) Release(blob content.Blob) {
+	j.gc.Lock()
+	defer j.gc.Unlock()
+	j.store.Release(blob)
+	j.sweepLocked()
 }
 
 // missing lists the files next names that are neither in the workspace
@@ -80,11 +136,35 @@ func (j *Journal) missing(current *guesttree.Snapshot, next tree.Snapshot) []str
 	return out
 }
 
-// sweep drops every stored body nothing references any more.
-func (j *Journal) sweep() {
+// sweepLocked reclaims consumed and abandoned uploads. Rearm on the
+// earliest outstanding lease so a full store can recover while idle.
+func (j *Journal) sweepLocked() {
+	if j.closed {
+		return
+	}
 	live := make(map[string]bool)
-	j.state.Live(live)
-	_ = j.store.Sweep(live)
+	next := j.state.Live(live)
+	if err := j.store.SweepUnpinned(live); err != nil {
+		retry := time.Now().Add(time.Minute)
+		if next.IsZero() || retry.Before(next) {
+			next = retry
+		}
+	}
+	if j.expiry != nil {
+		j.expiry.Stop()
+		j.expiry = nil
+	}
+	if !next.IsZero() {
+		var timer *time.Timer
+		timer = time.AfterFunc(time.Until(next), func() {
+			j.gc.Lock()
+			defer j.gc.Unlock()
+			if j.expiry == timer {
+				j.sweepLocked()
+			}
+		})
+		j.expiry = timer
+	}
 }
 
 // Initialized reports whether the projection has been initialized.
@@ -98,7 +178,7 @@ func (j *Journal) Body(fence execenv.ProjectionFence, ref execenv.ContentReferen
 	if err := j.Bind(fence); err != nil {
 		return nil, err
 	}
-	name, blob, err := j.log.Content(ref)
+	identity, blob, err := j.log.Content(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -107,17 +187,51 @@ func (j *Journal) Body(fence execenv.ProjectionFence, ref execenv.ContentReferen
 		return nil, execenv.ErrUnavailable
 	}
 	defer root.Close()
-	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != blob.Size {
-		return nil, execenv.ErrStale
+	// A move changes the path without necessarily emitting another body.
+	// Also handle a move that has happened since the last observation,
+	// without advancing the observation baseline or consuming watcher events.
+	open := func(snapshot *guesttree.Snapshot) io.ReadCloser {
+		for name, node := range snapshot.Nodes {
+			if node.Identity != identity {
+				continue
+			}
+			if node.Content != blob {
+				return nil
+			}
+			info, err := root.Lstat(name)
+			full := filepath.Join(j.home, filepath.FromSlash(name))
+			if err != nil || !info.Mode().IsRegular() || info.Size() != blob.Size || !node.Matches(full, info) {
+				return nil
+			}
+			f, err := files.OpenRegular(root, name, info)
+			if err != nil {
+				return nil
+			}
+			return content.Verify(f, blob, execenv.ErrStale)
+		}
+		return nil
 	}
-	f, err := files.OpenRegular(root, name, info)
-	if err != nil {
-		return nil, execenv.ErrStale
+	if f := open(j.snapshot); f != nil {
+		return f, nil
 	}
-	return content.Verify(f, blob, execenv.ErrStale), nil
+	if current, err := guesttree.Capture(j.home, j.snapshot, j.observePolicy()); err == nil {
+		defer current.Close()
+		if f := open(current); f != nil {
+			return f, nil
+		}
+	}
+	return nil, execenv.ErrStale
 }
-func (j *Journal) Close() { j.snapshot.Close() }
+func (j *Journal) Close() {
+	j.gc.Lock()
+	defer j.gc.Unlock()
+	j.closed = true
+	if j.expiry != nil {
+		j.expiry.Stop()
+		j.expiry = nil
+	}
+	j.snapshot.Close()
+}
 func (j *Journal) Bind(fence execenv.ProjectionFence) error {
 	if execenv.ValidateProjectionFence(fence) != nil {
 		return execenv.ErrInvalid
@@ -137,15 +251,19 @@ func (j *Journal) Upload(fence execenv.ProjectionFence, blob content.Blob) (exec
 	if err := j.Bind(fence); err != nil {
 		return execenv.ContentReference{}, err
 	}
+	j.gc.Lock()
+	defer j.gc.Unlock()
 	return j.state.Put(blob)
 }
 func (j *Journal) Initialize(ctx context.Context, request execenv.ProjectionInitialization) (execenv.ProjectionReceipt, error) {
 	if err := j.Bind(request.Fence); err != nil {
 		return execenv.ProjectionReceipt{}, err
 	}
+	j.gc.Lock()
+	defer j.gc.Unlock()
 	var receipt execenv.ProjectionReceipt
 	var resultErr error
-	err := j.barrier.Stopped(ctx, func() error {
+	err := j.project(ctx, func() error {
 		touched := false
 		receipt, resultErr = j.state.Initialize(request, func(snapshot tree.Tree) error {
 			// The workspace is empty, or holds the grant's seed.
@@ -162,13 +280,10 @@ func (j *Journal) Initialize(ctx context.Context, request execenv.ProjectionInit
 				return &execenv.MissingContentError{Paths: missing}
 			}
 			touched = true
-			if err := reconcileHome(j.store, j.home, current, next); err != nil {
-				return err
-			}
-			return j.ownTree(nil)
+			return j.commitHome(reconcile(current, next), nil)
 		})
 		if resultErr != nil {
-			if touched {
+			if touched && !errors.Is(resultErr, execenv.ErrQuota) {
 				return resultErr
 			}
 			return nil
@@ -183,7 +298,7 @@ func (j *Journal) Initialize(ctx context.Context, request execenv.ProjectionInit
 	}
 	if resultErr == nil {
 		// Consumed uploads are no longer needed.
-		j.sweep()
+		j.sweepLocked()
 	}
 	return receipt, resultErr
 }
@@ -194,15 +309,25 @@ func (j *Journal) Apply(ctx context.Context, request execenv.ProjectionApply) (e
 	if receipt, replayed, err := j.state.ReplayApply(request); replayed {
 		return receipt, err
 	}
+	j.gc.Lock()
+	defer j.gc.Unlock()
 	var receipt execenv.ProjectionReceipt
 	var resultErr error
-	err := j.barrier.Stopped(ctx, func() error {
+	err := j.project(ctx, func() error {
 		if !j.state.Initialized() {
 			resultErr = execenv.ErrConflict
 			return nil
 		}
-		if err := j.catchUp(); err != nil {
+		protected := make(tree.Roots, len(request.Mutations))
+		for _, m := range request.Mutations {
+			protected.Add(m.Path, m.DestinationPath)
+		}
+		if err := j.catchUp(protected); err != nil {
 			resultErr = err
+			return nil
+		}
+		if j.unsettled {
+			resultErr = execenv.ErrConflict
 			return nil
 		}
 		touched := false
@@ -227,7 +352,11 @@ func (j *Journal) Apply(ctx context.Context, request execenv.ProjectionApply) (e
 				return nil
 			}
 			touched = true
-			if err := applyHome(j.store, j.home, disk); err != nil {
+			roots := make([]string, 0, len(disk.Mutations))
+			for _, m := range disk.Mutations {
+				roots = append(roots, m.Path)
+			}
+			if err := j.commitHome(disk, roots); err != nil {
 				return err
 			}
 			j.log.Discard(discards)
@@ -238,14 +367,10 @@ func (j *Journal) Apply(ctx context.Context, request execenv.ProjectionApply) (e
 				}
 				plan.Discard(sequences)
 			}
-			roots := make([]string, 0, len(disk.Mutations))
-			for _, m := range disk.Mutations {
-				roots = append(roots, m.Path)
-			}
-			return j.ownTree(roots)
+			return nil
 		})
 		if resultErr != nil {
-			if touched {
+			if touched && !errors.Is(resultErr, execenv.ErrQuota) {
 				return resultErr
 			}
 			return nil
@@ -262,7 +387,7 @@ func (j *Journal) Apply(ctx context.Context, request execenv.ProjectionApply) (e
 	}
 	if resultErr == nil {
 		// Consumed uploads are no longer needed.
-		j.sweep()
+		j.sweepLocked()
 	}
 	return receipt, resultErr
 }
@@ -281,7 +406,7 @@ func (j *Journal) Observe(ctx context.Context, fence execenv.ProjectionFence, af
 	// The workload keeps running: a capture never freezes it. Every dirty
 	// path is hashed now, so each Observe reports everything changed before
 	// it was called.
-	if err := j.catchUp(); err != nil && !errors.Is(err, execenv.ErrLagged) {
+	if err := j.catchUp(nil); err != nil && !errors.Is(err, execenv.ErrLagged) {
 		return execenv.ObservationPage{}, err
 	}
 	return j.log.Page(after, limit)
@@ -289,7 +414,7 @@ func (j *Journal) Observe(ctx context.Context, fence execenv.ProjectionFence, af
 
 // catchUp captures what changed since the last capture: the paths the
 // watcher names, or the whole workspace when it cannot say.
-func (j *Journal) catchUp() error {
+func (j *Journal) catchUp(protected tree.Roots) error {
 	if j.log.IsLagged() {
 		return execenv.ErrLagged
 	}
@@ -299,10 +424,10 @@ func (j *Journal) catchUp() error {
 		taken = j.watcher.Take()
 		whole = whole || taken.All || j.ignoreChanged(taken.Paths)
 	}
-	if !whole && len(taken.Paths) == 0 {
+	if !whole && len(taken.Paths) == 0 && len(protected) == 0 {
 		return nil
 	}
-	if err := j.observeCaptured(taken.Paths, whole, taken.Writers); err != nil {
+	if err := j.observeCaptured(taken.Paths, whole, taken.Writers, protected); err != nil {
 		return err
 	}
 	if whole {
@@ -329,12 +454,9 @@ func (j *Journal) ignoreChanged(paths []string) bool {
 	if rules == nil {
 		return false
 	}
-	for _, p := range paths {
-		if p == rules.File() {
-			return true
-		}
-	}
-	return false
+	roots := make(tree.Roots, len(paths))
+	roots.Add(paths...)
+	return roots.Contains(rules.File())
 }
 
 // Watcher names the paths under the workspace that changed since it was
@@ -364,13 +486,13 @@ func (j *Journal) Watch(w Watcher) { j.watcher = w }
 
 // observeCaptured captures the workspace, walking it whole or reading only
 // the dirty paths, and logs what changed since the last capture.
-func (j *Journal) observeCaptured(dirty []string, whole bool, writers map[string]string) error {
+func (j *Journal) observeCaptured(dirty []string, whole bool, writers map[string]string, protected tree.Roots) error {
 	var next *guesttree.Snapshot
 	var err error
 	if whole {
-		next, err = guesttree.Capture(j.home, j.snapshot, j.observePolicy())
+		next, err = guesttree.CaptureForApply(j.home, j.snapshot, j.observePolicy(), protected)
 	} else {
-		next, err = guesttree.CaptureDirty(j.home, j.snapshot, j.observePolicy(), dirty)
+		next, err = guesttree.CaptureDirtyForApply(j.home, j.snapshot, j.observePolicy(), dirty, protected)
 	}
 	if err != nil {
 		j.log.Lagged()
@@ -432,18 +554,14 @@ func (j *Journal) captureProjection(mutations []tree.Mutation) error {
 	// Initialization (nil) wrote the whole tree.
 	var next *guesttree.Snapshot
 	var err error
+	roots := tree.Batch{Mutations: mutations}.Roots()
 	if mutations == nil {
 		next, err = guesttree.Capture(j.home, j.snapshot, observe)
 	} else {
-		roots := make([]string, 0, 2*len(mutations))
-		for _, m := range mutations {
-			for _, root := range []string{m.Path, m.From} {
-				if root != "" {
-					roots = append(roots, root)
-				}
-			}
+		next, err = guesttree.CaptureDirty(j.home, j.snapshot, observe, slices.Collect(maps.Keys(roots)))
+		if rules := j.state.Ignore(); rules != nil && roots.Contains(rules.File()) {
+			j.walked = time.Time{}
 		}
-		next, err = guesttree.CaptureDirty(j.home, j.snapshot, observe, roots)
 	}
 	if err != nil {
 		return err
@@ -451,15 +569,7 @@ func (j *Journal) captureProjection(mutations []tree.Mutation) error {
 	// Rebind only exact projected path/kind/content effects. Unrelated captured
 	// guest nodes keep their physical identities and pending observation bytes.
 	for name, node := range j.state.Nodes() {
-		affected := mutations == nil
-		for _, m := range mutations {
-			for _, root := range []string{m.Path, m.From} {
-				if root != "" && (name == root || strings.HasPrefix(name, root+"/")) {
-					affected = true
-				}
-			}
-		}
-		if !affected {
+		if mutations != nil && !roots.Contains(name) {
 			continue
 		}
 		actual, ok := next.Nodes[name]
@@ -473,6 +583,10 @@ func (j *Journal) captureProjection(mutations []tree.Mutation) error {
 	j.unsettled = next.Unsettled
 	return nil
 }
+
+// NeedsWalk reports a policy invalidation so the adapter can wake a
+// waiting observer even when no guest write occurred.
+func (j *Journal) NeedsWalk() bool { return j.walked.IsZero() }
 
 // observePolicy returns the capture filter for the ignore file as the guest
 // left it, or nil when nothing is ignored. Projected paths are held.
@@ -519,7 +633,7 @@ func readIgnoreFile(home, name string) ([]byte, bool) {
 // ownTree hands projected paths to the guest user. roots nil means the whole
 // workspace (initialization); otherwise only the subtrees this commit wrote,
 // so ignored guest trees elsewhere are never walked.
-func (j *Journal) ownTree(roots []string) error {
+func (j *Journal) ownTree(roots []string, tx *transaction) error {
 	if j.own == nil {
 		return nil
 	}
@@ -528,6 +642,11 @@ func (j *Journal) ownTree(roots []string) error {
 			if err != nil {
 				return err
 			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			tx.undos = append(tx.undos, func() error { return restoreOwnership(name, info) })
 			return j.own(name)
 		})
 	}
@@ -559,7 +678,9 @@ func (j *Journal) Acknowledge(fence execenv.ProjectionFence, through uint64) err
 	if err := j.log.Acknowledge(through); err != nil {
 		return err
 	}
-	j.sweep()
+	j.gc.Lock()
+	defer j.gc.Unlock()
+	j.sweepLocked()
 	return nil
 }
 

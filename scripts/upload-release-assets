@@ -9,13 +9,13 @@ for asset do
 	name=$(basename "$asset")
 	found=$(gh release view "$tag" --json assets | jq -r --arg name "$name" '.assets[] | select(.name == $name) | .name')
 	if [ -n "$found" ]; then
-		gh release download "$tag" --pattern "$name" --dir "$stage"
-		cmp -- "$asset" "$stage/$name" || {
-			printf '%s\n' "release asset $name differs; refusing overwrite" >&2
+		gh release download "$tag" --pattern "$name" --dir "$stage" >/dev/null 2>&1 || { echo "release asset download failed" >&2; exit 1; }
+		cmp -s -- "$asset" "$stage/$name" || {
+			printf '%s\n' "release asset differs; refusing overwrite" >&2
 			exit 1
 		}
 		rm -- "$stage/$name"
 	else
-		gh release upload "$tag" "$asset"
+		gh release upload "$tag" "$asset" >/dev/null 2>&1 || { echo "release asset upload failed" >&2; exit 1; }
 	fi
 done

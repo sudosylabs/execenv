@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sudosylabs/execenv/internal/content"
-
 	"github.com/sudosylabs/execenv/internal/tree"
 )
 
@@ -64,4 +63,39 @@ func put(t *testing.T, store *content.Store, body string) content.Blob {
 		t.Fatal(err)
 	}
 	return blob
+}
+
+func applyHome(store *content.Store, home string, batch tree.Batch) error {
+	return (&Journal{store: store, home: home}).commitHome(batch, nil)
+}
+
+func TestPrivateRollbackSurvivesNestedMoves(t *testing.T) {
+	home := t.TempDir()
+	store := testStore(t)
+	if err := os.MkdirAll(filepath.Join(home, "dir/child"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"dir/child/deleted", "dir/child/replaced", "dir/child/overwritten"} {
+		if err := os.WriteFile(filepath.Join(home, path), []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch := tree.Batch{Mutations: []tree.Mutation{
+		{Op: tree.OpDelete, Path: "dir/child/deleted"},
+		{Op: tree.OpReplace, Path: "dir/child/replaced", Kind: tree.KindFile, Content: put(t, store, "new")},
+		{Op: tree.OpCreate, Path: "dir/child/overwritten", Kind: tree.KindDirectory, Overwrite: true},
+		{Op: tree.OpMove, From: "dir/child", Path: "dir/new"},
+		{Op: tree.OpMove, From: "dir", Path: "moved"},
+	}}
+	if err := applyHome(store, home, batch); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadDir(filepath.Join(home, "moved/new"))
+	if err != nil || len(got) != 2 || got[0].Name() != "overwritten" || !got[0].IsDir() || got[1].Name() != "replaced" {
+		t.Fatalf("unexpected workspace entries: %v, %v", got, err)
+	}
+	stored, err := os.ReadDir(store.Dir())
+	if err != nil || len(stored) != 1 || stored[0].IsDir() {
+		t.Fatalf("private backups leaked: %v, %v", stored, err)
+	}
 }

@@ -22,25 +22,7 @@ import (
 )
 
 // protocol is the major version of the schema in proto/execenv/v1.
-const protocol = 4
-
-// Features this host offers. A client names the ones it needs in Hello.
-const (
-	FeatureControl    = "control"
-	FeatureJournal    = "journal"
-	FeatureProcessLog = "process_log"
-	// FeatureObserveWait is a host whose Observe waits for a change.
-	FeatureObserveWait = "observe_wait"
-	// FeatureObservationTag is a host that names, on each observation, the
-	// started process the change's writer descends from, where it can.
-	FeatureObservationTag = "observation_tag"
-	// FeatureOverwrite is a host whose projection can overwrite the
-	// guest's unconfirmed changes and discard their observations.
-	FeatureOverwrite       = "projection_overwrite"
-	FeaturePortConnections = "port_connections"
-)
-
-var features = []string{FeaturePortConnections, FeatureControl, FeatureJournal, FeatureProcess, FeatureProcessLog, FeatureSeed, FeatureFiles, FeatureScreen, FeatureGrants, FeatureObserveWait, FeatureObservationTag, FeatureOverwrite}
+const protocol = 5
 
 // Window sizes for HTTP/2 flow control. The host receives uploads and
 // keystrokes; uploads need the large window.
@@ -80,12 +62,12 @@ func Serve(ctx context.Context, ln net.Listener, inner execenv.Host, cfg ServerC
 	defer close(done)
 	h := &server{inner: inner, cfg: cfg, envs: make(map[execenv.ID]execenv.Env), done: done}
 	mux := http.NewServeMux()
-	options := connect.WithInterceptors(timeoutInterceptor{operationTimeoutOrDefault(cfg.OperationTimeout)})
+	options := connect.WithHandlerOptions(wire.Limits(), connect.WithInterceptors(timeoutInterceptor{operationTimeoutOrDefault(cfg.OperationTimeout)}))
 	mux.Handle(execenvv1connect.NewHostServiceHandler(h, options))
 	mux.Handle(execenvv1connect.NewControlServiceHandler(h, options))
 	mux.Handle(execenvv1connect.NewJournalServiceHandler(h, options))
 	mux.Handle(execenvv1connect.NewProcessServiceHandler(h, options))
-	mux.Handle(execenvv1connect.NewPortServiceHandler(h, options, connect.WithReadMaxBytes(wire.MaxPortMessage)))
+	mux.Handle(execenvv1connect.NewPortServiceHandler(h, options))
 	mux.Handle(execenvv1connect.NewProcessLogServiceHandler(h, options))
 	mux.Handle(execenvv1connect.NewFileServiceHandler(h, options))
 
@@ -136,7 +118,8 @@ type server struct {
 	// envs holds the environment each grant was last ensured as.
 	envs map[execenv.ID]execenv.Env
 	// receipts keeps only the terminal control metadata after retirement.
-	receipts map[execenv.ID]execenv.ControlReceipt
+	receipts     map[execenv.ID]execenv.ControlReceipt
+	receiptOrder []execenv.ProjectionFence
 	// lifecycle serializes the adapter call and map publication for one ID.
 	lifecycle map[execenv.ID]*grantOperation
 }
@@ -263,9 +246,15 @@ func (h *server) env(id execenv.ID, epoch string) (execenv.Env, error) {
 	}
 	h.mu.Lock()
 	env, ok := h.envs[id]
+	receipt, retired := h.receipts[id]
 	h.mu.Unlock()
 	if !ok {
-		return nil, execenv.ErrRevoked
+		// Only a matching terminal receipt proves retirement. A fresh
+		// server has no local handles even when the host still runs them.
+		if retired && receipt.Fence.EnvironmentEpoch == epoch {
+			return nil, execenv.ErrRevoked
+		}
+		return nil, execenv.ErrUnavailable
 	}
 	if env.Epoch() != epoch {
 		return nil, execenv.ErrConflict
@@ -308,10 +297,7 @@ func (h *server) remember(env execenv.Env) {
 					h.mu.Lock()
 					if current := h.envs[id]; current != nil && current.Epoch() == epoch {
 						if err == nil && receipt.Confirmed && receipt.State == execenv.ControlRevoked {
-							if h.receipts == nil {
-								h.receipts = make(map[execenv.ID]execenv.ControlReceipt)
-							}
-							h.receipts[id] = receipt
+							h.publishLocked(receipt)
 						}
 						delete(h.envs, id)
 					}
@@ -325,26 +311,14 @@ func (h *server) remember(env execenv.Env) {
 // HostService
 
 func (h *server) Hello(_ context.Context, req *connect.Request[execenvv1.HelloRequest]) (*connect.Response[execenvv1.HelloResponse], error) {
-	for _, want := range req.Msg.GetRequiredFeatures() {
-		if !offered(want) {
-			return nil, wire.WithDetail(connect.NewError(connect.CodeFailedPrecondition, execenv.ErrFeature), &execenvv1.ErrorDetail{Sentinel: "feature", Feature: want})
-		}
+	if req.Msg.GetProtocol() != protocol {
+		return nil, wire.Error(execenv.ErrFeature)
 	}
 	return connect.NewResponse(&execenvv1.HelloResponse{
 		Protocol: protocol,
-		Features: features,
 		Isolated: h.inner.Capabilities().Isolated,
 		Release:  execenv.Release,
 	}), nil
-}
-
-func offered(feature string) bool {
-	for _, f := range features {
-		if f == feature {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *server) GetReport(ctx context.Context, _ *connect.Request[execenvv1.GetReportRequest]) (*connect.Response[execenvv1.Report], error) {
@@ -411,6 +385,32 @@ func (h *server) RevokeGrant(ctx context.Context, req *connect.Request[execenvv1
 	return connect.NewResponse(&execenvv1.RevokeGrantResponse{}), nil
 }
 
+// Terminal receipt history is server-local. Replacing the epoch or
+// explicitly forgetting a grant invalidates it sooner than FIFO eviction.
+const maxReceipts = 4096
+
+func (h *server) publishLocked(r execenv.ControlReceipt) {
+	if !r.Confirmed || r.State != execenv.ControlRevoked {
+		return
+	}
+	id := r.Fence.ExecutionGrantID
+	if old, ok := h.receipts[id]; ok && old == r {
+		return
+	}
+	if len(h.receiptOrder) == maxReceipts {
+		first := h.receiptOrder[0]
+		h.receiptOrder = h.receiptOrder[1:]
+		if h.receipts[first.ExecutionGrantID].Fence == first {
+			delete(h.receipts, first.ExecutionGrantID)
+		}
+	}
+	if h.receipts == nil {
+		h.receipts = make(map[execenv.ID]execenv.ControlReceipt)
+	}
+	h.receiptOrder = append(h.receiptOrder, r.Fence)
+	h.receipts[id] = r
+}
+
 // ControlService
 
 func (h *server) controlReceipt(id execenv.ID, epoch string) (execenv.ControlReceipt, bool) {
@@ -423,6 +423,16 @@ func (h *server) controlReceipt(id execenv.ID, epoch string) (execenv.ControlRec
 func (h *server) Control(ctx context.Context, req *connect.Request[execenvv1.ControlRequest]) (*connect.Response[execenvv1.ControlReceipt], error) {
 	fence := wire.FenceFrom(req.Msg.GetFence())
 	request := execenv.ControlRequest{Fence: fence, State: wire.ControlStateFrom(req.Msg.GetState())}
+	if err := execenv.ValidateControl(request); err != nil {
+		return nil, wire.Error(err)
+	}
+	if request.State == execenv.ControlRevoked {
+		unlock, err := h.lockGrant(ctx, fence.ExecutionGrantID, nil, false)
+		if err != nil {
+			return nil, wire.Error(err)
+		}
+		defer unlock()
+	}
 	env, err := h.env(fence.ExecutionGrantID, fence.EnvironmentEpoch)
 	if err != nil {
 		if receipt, ok := h.controlReceipt(fence.ExecutionGrantID, fence.EnvironmentEpoch); ok &&
@@ -435,11 +445,22 @@ func (h *server) Control(ctx context.Context, req *connect.Request[execenvv1.Con
 	if err != nil {
 		return nil, wire.Error(err)
 	}
+	if request.State == execenv.ControlRevoked && receipt.Confirmed && receipt.Fence == fence {
+		h.mu.Lock()
+		h.publishLocked(receipt)
+		delete(h.envs, fence.ExecutionGrantID)
+		h.mu.Unlock()
+	}
 	return connect.NewResponse(wire.ReceiptTo(receipt)), nil
 }
 
 func (h *server) ControlStatus(ctx context.Context, req *connect.Request[execenvv1.ControlStatusRequest]) (*connect.Response[execenvv1.ControlReceipt], error) {
 	id, epoch := execenv.ID(req.Msg.GetGrantId()), req.Msg.GetEpoch()
+	unlock, err := h.lockGrant(ctx, id, nil, false)
+	if err != nil {
+		return nil, wire.Error(err)
+	}
+	defer unlock()
 	env, err := h.env(id, epoch)
 	if err != nil {
 		if receipt, ok := h.controlReceipt(id, epoch); ok {
@@ -469,7 +490,7 @@ func (h *server) UpdateLimits(ctx context.Context, req *connect.Request[execenvv
 
 func (h *server) UploadContent(ctx context.Context, stream *connect.ClientStream[execenvv1.UploadContentRequest]) (*connect.Response[execenvv1.ContentReference], error) {
 	if !stream.Receive() {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	header := stream.Msg().GetFence()
 	if header == nil {

@@ -18,9 +18,6 @@ import (
 // Credit includes both buffered data and bytes the sender can still send.
 const portWindow = 256 << 10
 
-// MaxPortMessage leaves room for the frame's protobuf overhead.
-const MaxPortMessage = portconn.ChunkSize + 256
-
 type portStream interface {
 	Send(*execenvv1.PortFrame) error
 	Receive() (*execenvv1.PortFrame, error)

@@ -104,3 +104,47 @@ func TestPlaceAtMaximumFilenameLength(t *testing.T) {
 		t.Fatalf("placed content could not be read: %v", err)
 	}
 }
+
+func TestSweepProtectsActiveUploadAndPendingRegistrations(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w := io.Pipe()
+	defer r.Close()
+	defer w.Close()
+	type result struct {
+		b   Blob
+		err error
+	}
+	done := make(chan result, 1)
+	go func() { b, err := store.PutPinned(r); done <- result{b, err} }()
+	if _, err := io.WriteString(w, "same"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SweepUnpinned(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	other, err := store.PutPinned(strings.NewReader("same"))
+	if err != nil || got.b != other {
+		t.Fatalf("deduplication: %v", err)
+	}
+	for n := 2; n >= 0; n-- {
+		if err := store.SweepUnpinned(nil); err != nil {
+			t.Fatal(err)
+		}
+		if store.Has(got.b) != (n > 0) {
+			t.Fatalf("unexpected liveness with %d pins", n)
+		}
+		if n > 0 {
+			store.Release(got.b)
+		}
+	}
+}

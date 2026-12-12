@@ -115,3 +115,22 @@ func TestInitializationRequiresOrderedParentsAndUniqueIdentities(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOverwriteReceiptRetriesAreDetached(t *testing.T) {
+	s, fence := testProjection(t)
+	req := execenv.ProjectionApply{Fence: fence, MutationID: "discard", FromWorkspaceCursor: 5, ThroughWorkspaceCursor: 6, Mutations: []execenv.ProjectionMutation{
+		{JournalCursor: 6, EntryID: "file-id", Kind: execenv.ProjectionFile, Operation: execenv.ProjectionDelete, Path: "dir/file", ExpectedContentVersion: "v1", Overwrite: true},
+	}}
+	calls := 0
+	for i := range 3 {
+		receipt, err := s.Apply(req, func(p Plan) error {
+			calls++
+			p.Discard([]uint64{3, 5})
+			return nil
+		})
+		if err != nil || !reflect.DeepEqual(receipt.Discarded, []uint64{3, 5}) || calls != 1 {
+			t.Fatalf("receipt attempt %d: %+v %v, %d effects", i, receipt, err, calls)
+		}
+		receipt.Discarded[0] = uint64(i + 99)
+	}
+}

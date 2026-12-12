@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -30,7 +31,13 @@ type Blob struct {
 
 // Store is a directory of bodies. It is safe for concurrent use: writers
 // stage under unique names and publish by rename.
-type Store struct{ dir string }
+type Store struct {
+	dir string
+	// mu serializes publication, pin transitions and collection. Streaming
+	// stays outside this lock. The stage name itself is pinned until close.
+	mu   sync.Mutex
+	pins map[string]int
+}
 
 // stagePrefix marks bodies still being written; a sweep removes stale ones.
 const stagePrefix = ".stage-"
@@ -40,7 +47,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Store{dir: dir}, nil
+	return &Store{dir: dir, pins: make(map[string]int)}, nil
 }
 
 // Dir is where the store keeps its bodies.
@@ -50,16 +57,34 @@ func (s *Store) path(b Blob) string { return filepath.Join(s.dir, b.Digest) }
 
 // Put stores r's bytes.
 func (s *Store) Put(r io.Reader) (Blob, error) {
+	return s.put(r, false)
+}
+
+// PutPinned keeps a completed body live through registration. Release
+// exactly once after registration, even when the fence rejects it.
+func (s *Store) PutPinned(r io.Reader) (Blob, error) {
+	return s.put(r, true)
+}
+
+func (s *Store) put(r io.Reader, pinned bool) (Blob, error) {
+	s.mu.Lock()
 	stage, err := os.CreateTemp(s.dir, stagePrefix+"*")
 	if err != nil {
+		s.mu.Unlock()
 		return Blob{}, diskError(err)
 	}
 	name := stage.Name()
+	key := filepath.Base(name)
+	s.pins[key]++
+	s.mu.Unlock()
 	sum := sha256.New()
 	size, err := io.Copy(io.MultiWriter(stage, sum), r)
 	if cerr := stage.Close(); err == nil {
 		err = cerr
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.pins, key)
 	if err != nil {
 		_ = os.Remove(name)
 		return Blob{}, diskError(err)
@@ -69,7 +94,20 @@ func (s *Store) Put(r io.Reader) (Blob, error) {
 		_ = os.Remove(name)
 		return Blob{}, diskError(err)
 	}
+	if pinned {
+		s.pins[b.Digest]++
+	}
 	return b, nil
+}
+
+func (s *Store) Release(b Blob) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pins[b.Digest] <= 1 {
+		delete(s.pins, b.Digest)
+	} else {
+		s.pins[b.Digest]--
+	}
 }
 
 // Has reports whether b is stored.
@@ -121,18 +159,34 @@ const sweepGrace = 2 * time.Minute
 // Sweep removes every body live does not name, and every abandoned stage,
 // once they are older than the grace.
 func (s *Store) Sweep(live map[string]bool) error {
+	return s.sweep(live, time.Now().Add(-sweepGrace))
+}
+
+// SweepUnpinned immediately reclaims unreferenced bodies. The journal
+// explicitly pins every active stream and pending registration.
+func (s *Store) SweepUnpinned(live map[string]bool) error {
+	return s.sweep(live, time.Time{})
+}
+
+func (s *Store) sweep(live map[string]bool, cutoff time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return err
 	}
-	cutoff := time.Now().Add(-sweepGrace)
 	for _, entry := range entries {
 		name := entry.Name()
-		if live[name] && !strings.HasPrefix(name, stagePrefix) {
+		if entry.IsDir() || s.pins[name] != 0 || live[name] || (len(name) != 2*sha256.Size && !strings.HasPrefix(name, stagePrefix)) {
 			continue
 		}
-		if info, err := entry.Info(); err == nil && info.ModTime().Before(cutoff) {
-			_ = os.Remove(filepath.Join(s.dir, name))
+		if !cutoff.IsZero() {
+			if info, err := entry.Info(); err != nil || !info.ModTime().Before(cutoff) {
+				continue
+			}
+		}
+		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !os.IsNotExist(err) {
+			return err
 		}
 	}
 	return nil

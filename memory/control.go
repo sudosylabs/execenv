@@ -17,6 +17,7 @@ func (e *environment) Control(ctx context.Context, request execenv.ControlReques
 		case execenv.ControlRunning:
 			return e.thaw(ctx)
 		case execenv.ControlRevoked:
+			e.host.hub.Terminal(request.Fence)
 			return e.stop(execenv.ErrRevoked)
 		default:
 			return execenv.ErrInvalid

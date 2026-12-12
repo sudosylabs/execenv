@@ -53,6 +53,9 @@ func TestConfirmedGuestWriteAdvancesBaselineWithoutErasingLaterBytes(t *testing.
 	if s.nodes["dir/file"].Version != "v2" || s.nodes["dir/file"].Content != blob("accepted first write") || s.cursor != 6 {
 		t.Fatal("accepted outcome did not advance baseline")
 	}
+	if len(s.proofs) != 0 || len(s.observationBindings) != 1 {
+		t.Fatal("committed echo retained its active proof or lost its retry digest")
+	}
 	// The caller may reconnect/reupload after durable acknowledgement released
 	// the event. Immutable content identity, not a disposable transfer ID, binds.
 	replay := binding

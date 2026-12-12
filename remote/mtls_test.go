@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 	"github.com/sudosylabs/execenv/remote"
 )
@@ -24,7 +25,7 @@ func TestMutualTLSAuthenticatesWithoutToken(t *testing.T) {
 	clientCert := issuedCertificate(t, ca, caKey, false)
 	pool := x509.NewCertPool()
 	pool.AddCert(ca)
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}})
 	if err != nil {
 		t.Fatal(err)
 	}

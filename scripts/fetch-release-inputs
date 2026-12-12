@@ -1,0 +1,34 @@
+#!/bin/sh
+# Fetch a previously attested base for optional image publication. Only
+# paired index/manifest generations from the exact selected tag are accepted.
+set -eu
+out=$1
+: "${TAG:?}" "${GITHUB_SHA:?}" "${GITHUB_REPOSITORY:?}"
+test "$GITHUB_REF" = "refs/tags/$TAG" || { echo "run against the matching release tag" >&2; exit 1; }
+mkdir -p "$out"
+cd "$out"
+for name in execenv vmlinux; do
+	gh release download "$TAG" --pattern "$name"
+done
+for suffix in "" .before-default; do
+	if ! gh release download "$TAG" --pattern "SHA256SUMS$suffix" --pattern "index.json$suffix" 2>/dev/null; then
+		continue
+	fi
+	for workflow in release default; do
+		if gh attestation verify "SHA256SUMS$suffix" --repo "$GITHUB_REPOSITORY" \
+			--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/$workflow.yml" \
+			--source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" >/dev/null 2>&1; then
+			if [ -n "$suffix" ]; then
+				cp "SHA256SUMS$suffix" SHA256SUMS
+				cp "index.json$suffix" index.json
+			fi
+			awk '$2=="vmlinux" || $2=="execenv" || $2=="index.json"' SHA256SUMS > subset
+			test "$(wc -l < subset)" -eq 3 || exit 1
+			if sha256sum --status --check subset; then
+				exit 0
+			fi
+		fi
+	done
+done
+echo 'no authenticated manifest and matching release inputs' >&2
+exit 1

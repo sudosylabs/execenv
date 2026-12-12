@@ -10,12 +10,14 @@ import (
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/agent"
 	"github.com/sudosylabs/execenv/internal/control"
+	"github.com/sudosylabs/execenv/internal/hoststats"
 	"github.com/sudosylabs/execenv/internal/lifetime"
 	"github.com/sudosylabs/execenv/internal/portconn"
 	"github.com/sudosylabs/execenv/internal/procs"
 )
 
 type environment struct {
+	stats hoststats.Grant
 	ports portconn.Set
 
 	control *control.State
@@ -58,6 +60,7 @@ type environment struct {
 	// thaw restores it.
 	suspended       bool
 	discardSnapshot bool
+	restoreFailed   bool // an interrupted resume may already have advanced the disk
 	// limitsDirty forces reconciliation after a monitor may have applied a
 	// subset of an update or lost its response.
 	limitsDirty bool
@@ -204,7 +207,7 @@ func (e *environment) freeze(ctx context.Context) error {
 	return nil
 }
 
-func (e *environment) thaw(ctx context.Context) error {
+func (e *environment) thaw(ctx context.Context, fence execenv.ProjectionFence) error {
 	if err := ctx.Err(); err != nil {
 		return execenv.Error("thaw", err)
 	}
@@ -214,13 +217,20 @@ func (e *environment) thaw(ctx context.Context) error {
 		e.mu.Unlock()
 		return err
 	}
+	if e.restoreFailed {
+		e.mu.Unlock()
+		return execenv.ErrLost
+	}
 	client, inst, frozen, pending, suspended := e.client, e.inst, e.frozen, e.adoptPending, e.suspended
 	e.mu.Unlock()
 	if !frozen {
-		return nil
+		if client == nil {
+			return execenv.ErrUnavailable
+		}
+		return client.Advance(ctx, fence)
 	}
 	if suspended {
-		if err := e.resume(ctx); err != nil {
+		if err := e.resume(ctx, fence); err != nil {
 			return execenv.Error("thaw", err)
 		}
 		return nil
@@ -244,6 +254,9 @@ func (e *environment) thaw(ctx context.Context) error {
 		e.mu.Unlock()
 		go e.watchLink(client)
 	}
+	if err := client.Advance(ctx, fence); err != nil {
+		return e.recontainThaw(inst, err)
+	}
 	if err := client.Reopen(ctx); err != nil {
 		return e.recontainThaw(inst, err)
 	}
@@ -256,12 +269,39 @@ func (e *environment) thaw(ctx context.Context) error {
 		e.adoptPending = false
 		e.mu.Unlock()
 	}
+	return nil
+}
+
+func (e *environment) publishRunning() {
+	e.mu.Lock()
+	if !e.frozen {
+		e.mu.Unlock()
+		return
+	}
+	e.mu.Unlock()
 	e.manager().Thaw()
 	e.mu.Lock()
 	e.frozen = false
 	e.mu.Unlock()
 	e.timer.ArmIdle(e.spec.IdleTimeout)
-	return nil
+}
+
+func (e *environment) containUnconfirmed() error {
+	e.mu.Lock()
+	client, inst := e.client, e.inst
+	e.frozen = true
+	e.mu.Unlock()
+	e.manager().Freeze()
+	e.ports.End(execenv.ErrFrozen)
+	if client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = client.Quiesce(ctx)
+		cancel()
+	}
+	if inst == nil {
+		return execenv.ErrUnavailable
+	}
+	return e.recontainThaw(inst, nil)
 }
 
 func (e *environment) recontainThaw(inst instance, err error) error {
@@ -276,7 +316,10 @@ func (e *environment) recontainThaw(inst instance, err error) error {
 		defer stop()
 		return execenv.Error("thaw", errors.Join(err, pauseErr, inst.Stop(stopCtx)))
 	}
-	return execenv.Error("thaw", errors.Join(err, pauseErr))
+	if err == nil {
+		return nil
+	}
+	return execenv.Error("thaw", err)
 }
 
 func (e *environment) Revoke(ctx context.Context) error {
@@ -292,8 +335,9 @@ func (e *environment) revoke() error {
 
 // stop ends the environment for cause, ErrRevoked or ErrLost, and releases
 // its machine. A failed release is retried by the next stop.
-func (e *environment) stop(cause error) error {
-	e.timer.Stop()
+func (e *environment) stop(cause error) (resultErr error) {
+	started := time.Now()
+	defer func() { e.host.metrics.Cleanup(&e.stats, started, resultErr) }()
 	e.mu.Lock()
 	e.revoked = true
 	if errors.Is(cause, execenv.ErrLost) {
@@ -408,7 +452,7 @@ func (e *environment) guard(op string) error {
 	if e.lost {
 		return execenv.Error(op, execenv.ErrLost)
 	}
-	if e.revoked {
+	if e.revoked || e.control.Expired() {
 		return execenv.Error(op, execenv.ErrRevoked)
 	}
 	if e.frozen {

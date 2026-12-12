@@ -5,7 +5,9 @@
 //	execenvctl list
 //	execenvctl remove <id> [--force]
 //	execenvctl status
-//	execenvctl upgrade [--force]
+//	execenvctl upgrade
+//	execenvctl rollback
+//	execenvctl gc
 //	execenvctl drain [--timeout 15m]
 //	execenvctl undrain
 //
@@ -44,18 +46,37 @@ func newRoot() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       execenv.Release,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			if !cmd.Flags().Changed("prefix") {
+				opts.Prefix = ""
+			}
+			if !cmd.Flags().Changed("state") {
+				opts.State = ""
+			}
+		},
 	}
 	root.SetVersionTemplate(execenv.Stamp())
 	root.PersistentFlags().StringVar(&opts.Prefix, "prefix", opts.Prefix, "install prefix for binaries")
 	root.PersistentFlags().StringVar(&opts.Sysconf, "sysconf", opts.Sysconf, "directory for host.json and TLS files")
 	root.PersistentFlags().StringVar(&opts.State, "state", opts.State, "state directory for work and images")
 	root.PersistentFlags().StringVar(&opts.ReleaseURL, "release-url", "", "release asset base URL (or EXECENV_RELEASE_URL)")
+	root.PersistentFlags().StringVar(&opts.ManifestSHA256, "manifest-sha256", "", "independently verified SHA-256 of SHA256SUMS (or EXECENV_MANIFEST_SHA256)")
 	root.AddCommand(newBootstrap(&opts))
 	root.AddCommand(newInstall(&opts))
 	root.AddCommand(newList(&opts))
 	root.AddCommand(newRemove(&opts))
+	root.AddCommand(&cobra.Command{
+		Use: "gc", Short: "Reclaim unused managed images and host releases", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return ctl.Collect(opts, cmd.OutOrStdout()) },
+	})
 	root.AddCommand(newStatus(&opts))
 	root.AddCommand(newUpgrade(&opts))
+	root.AddCommand(&cobra.Command{
+		Use: "rollback", Short: "Reactivate the retained previous release on an empty host",
+		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+			return ctl.Rollback(opts, cmd.OutOrStdout())
+		},
+	})
 	root.AddCommand(newDrain(&opts))
 	root.AddCommand(newUndrain(&opts))
 	return root
@@ -69,6 +90,10 @@ func newBootstrap(opts *ctl.Options) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg := *opts
+			cfg.EnableTLS = cmd.Flags().Changed("insecure") && !cfg.Insecure
+			if !cmd.Flags().Changed("device") {
+				cfg.Device = ""
+			}
 			if !cmd.Flags().Changed("listen") {
 				cfg.Listen = ""
 			}
@@ -84,7 +109,7 @@ func newBootstrap(opts *ctl.Options) *cobra.Command {
 	cmd.Flags().StringVar(&opts.Execenv, "execenv", opts.Execenv, "linux execenv binary to install")
 	cmd.Flags().BoolVar(&opts.NoStart, "no-start", false, "write the unit but do not enable it")
 	cmd.Flags().BoolVar(&opts.NoFetch, "no-fetch", false, "use an installed or explicit daemon and an installed runtime pair")
-	cmd.Flags().BoolVar(&opts.Insecure, "insecure", false, "write insecure_local instead of TLS")
+	cmd.Flags().BoolVar(&opts.Insecure, "insecure", false, "use insecure_local for a new lab, or --insecure=false to enable TLS")
 	return cmd
 }
 
@@ -155,7 +180,6 @@ func newUpgrade(opts *ctl.Options) *cobra.Command {
 			return ctl.Upgrade(*opts, cmd.OutOrStdout())
 		},
 	}
-	forceFlag(cmd, opts)
 	return cmd
 }
 
@@ -167,8 +191,8 @@ func newDrain(opts *ctl.Options) *cobra.Command {
 		Long: "Tell the local daemon to refuse new grants (callers see ErrDraining and an unusable Ready) while it keeps serving the grants it holds, " +
 			"then wait until it holds none, printing the remaining count as it changes. " +
 			"Exits non-zero if --timeout passes first; the daemon stays draining either way. " +
-			"--timeout 0 starts draining and returns at once. A drained daemon restarts without --force; " +
-			"the restart brings it back serving, and execenvctl undrain does so without one.",
+			"--timeout 0 starts draining and returns at once. Managed updates preserve a manual drain. " +
+			"Run execenvctl undrain to reopen admission after maintenance.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return ctl.Drain(*opts, timeout, cmd.OutOrStdout())

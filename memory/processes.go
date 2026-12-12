@@ -48,7 +48,9 @@ func (e *environment) ObserveProcesses(ctx context.Context, fence execenv.Projec
 	var page execenv.ProcessPage
 	err := e.control.Run(ctx, fence, func() error {
 		var err error
+		started := time.Now()
 		page, err = e.processes.log.Page(after, limit)
+		e.host.metrics.Recorder(started, err)
 		return err
 	})
 	return page, err

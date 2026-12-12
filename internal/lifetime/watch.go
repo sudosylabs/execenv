@@ -52,7 +52,10 @@ func (w *watched) WriteInput(ctx context.Context, f execenv.ProjectionFence, tag
 }
 
 func (w *watched) Control(ctx context.Context, r execenv.ControlRequest) (execenv.ControlReceipt, error) {
-	w.t.Touch()
+	// Recovery can take longer than the idle period. Start the new
+	// period after the control operation has released its gate.
+	release := w.t.Hold()
+	defer release()
 	return w.Env.Control(ctx, r)
 }
 

@@ -18,21 +18,18 @@ import (
 	"github.com/sudosylabs/execenv"
 	guestv1 "github.com/sudosylabs/execenv/internal/gen/execenv/guest/v1"
 	execenvv1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
+	"github.com/sudosylabs/execenv/internal/procs"
 	"github.com/sudosylabs/execenv/internal/ring"
 	"github.com/sudosylabs/execenv/internal/screen"
 	"github.com/sudosylabs/execenv/internal/wire"
 )
 
-// The guest runs the processes the host starts and keeps the newest output
-// of each stream by absolute offset. A process may run ahead of what the
-// host has read by at most guestHistory per stream; beyond that it is held
-// back, so nothing the host has not received is ever dropped. A host that
-// restarts lists the processes and reads on from where the guest stands.
-
+// Only a new Output request acknowledges bytes delivered to the host.
+// A failed or cancelled stream can therefore replay its entire window.
 const (
-	// guestHistory is the output each stream keeps. It covers everything
-	// the guest link can hold in flight, so a broken link loses nothing.
-	guestHistory = 2 << 20
+	guestHistory = execenv.RecoveryHistoryBytes
+	// Ask for another acknowledgement while the pump still has room.
+	outputWindow = guestHistory / 2
 	// outputDrain is how long a process's output may still arrive after it
 	// exits, from children that kept its terminal or pipes open.
 	outputDrain = 200 * time.Millisecond
@@ -55,13 +52,12 @@ type guestProc struct {
 
 	mu   sync.Mutex
 	cond *sync.Cond
-	// rings hold each stream's newest output; sent is how far the current
-	// reader has been sent. A stream's pump waits while it is guestHistory
-	// ahead of sent.
+	// acked contains the starting offsets of the current window.
+	// Sending a chunk never advances these offsets.
 	rings   map[execenv.Stream]*ring.Ring
-	sent    map[execenv.Stream]uint64
+	acked   map[execenv.Stream]uint64
 	pumping int
-	closing bool
+	discard bool
 	exited  bool
 	ended   time.Time
 	exit    execenv.ExitStatus
@@ -113,10 +109,19 @@ func (s *server) Spawn(ctx context.Context, req *connect.Request[guestv1.SpawnRe
 	if err := s.guard(); err != nil {
 		return nil, wire.Error(err)
 	}
+	if !s.processes.Load() {
+		return nil, wire.Error(execenv.ErrUnavailable)
+	}
 	if old != nil && !old.done() {
 		return nil, wire.Error(execenv.ErrConflict)
 	}
-	if s.runningLocked() >= execenv.MaxProcesses {
+	budget := procs.Reservation(spec)
+	for _, p := range s.procs {
+		if p != old {
+			budget.Add(procs.Reservation(p.spec))
+		}
+	}
+	if !budget.Fits() || s.runningLocked() >= execenv.MaxProcesses {
 		return nil, wire.Error(execenv.ErrBusy)
 	}
 	p, err := s.spawn(spec)
@@ -125,6 +130,9 @@ func (s *server) Spawn(ctx context.Context, req *connect.Request[guestv1.SpawnRe
 			return nil, wire.Error(err)
 		}
 		return nil, wire.Error(execenv.ErrUnavailable)
+	}
+	if old != nil {
+		old.discardOutput()
 	}
 	p.attempt = attempt
 	s.procs[spec.Tag] = p
@@ -185,7 +193,7 @@ func (s *server) spawn(spec execenv.ProcessSpec) (*guestProc, error) {
 	}
 	cmd.Dir = dir
 	cmd.Env = environment(s.scratch, dir, spec)
-	p := &guestProc{spec: spec, cmd: cmd, rings: map[execenv.Stream]*ring.Ring{}, sent: map[execenv.Stream]uint64{}}
+	p := &guestProc{spec: spec, cmd: cmd, rings: map[execenv.Stream]*ring.Ring{}, acked: map[execenv.Stream]uint64{}}
 	p.cond = sync.NewCond(&p.mu)
 	if spec.PTY != nil {
 		master, err := startPTY(cmd, *spec.PTY)
@@ -225,9 +233,15 @@ func (s *server) launchOf(pid int) (launch, bool) {
 // environment is the workload's base environment with the spec's added.
 func environment(scratch, dir string, spec execenv.ProcessSpec) []string {
 	base := map[string]string{
-		"HOME": scratch,
-		"PWD":  dir,
-		"PATH": os.Getenv("PATH"),
+		"HOME":   scratch,
+		"TMPDIR": scratch,
+		"PWD":    dir,
+		"PATH":   os.Getenv("PATH"),
+	}
+	// Direct commands do not source login profiles. Guest init restores
+	// the catalog's toolchain directories before starting the agent.
+	if java := os.Getenv("JAVA_HOME"); java != "" {
+		base["JAVA_HOME"] = java
 	}
 	if spec.PTY != nil {
 		base["TERM"] = "xterm-256color"
@@ -297,7 +311,7 @@ func (p *guestProc) startPiped() error {
 func (p *guestProc) pumpAll(outputs map[execenv.Stream]*os.File) {
 	p.mu.Lock()
 	for name := range outputs {
-		p.rings[name] = ring.New(guestHistory, 0)
+		p.rings[name] = ring.New(max(guestHistory, int(p.spec.HistoryBytes)), 0)
 		p.pumping++
 	}
 	p.mu.Unlock()
@@ -325,11 +339,10 @@ func (p *guestProc) pump(stream execenv.Stream, r io.Reader) {
 		if n > 0 {
 			p.mu.Lock()
 			rg := p.rings[stream]
-			for !p.closing && rg.Total()+uint64(n)-p.sent[stream] > guestHistory {
+			for !p.discard && rg.Total()+uint64(n)-p.acked[stream] > guestHistory {
 				p.cond.Wait()
 			}
-			if p.closing && rg.Total()+uint64(n)-p.sent[stream] > guestHistory {
-				// Past the drain, output nobody reads is not kept.
+			if p.discard {
 				p.mu.Unlock()
 				return
 			}
@@ -363,16 +376,21 @@ func (p *guestProc) wait() {
 		// Long after the process log read its start.
 		p.untag()
 	}
-	p.mu.Lock()
-	p.closing = true
-	p.cond.Broadcast()
-	p.mu.Unlock()
 	for _, f := range p.reads {
 		_ = f.Close()
 	}
 	if p.stdin != nil {
 		_ = p.stdin.Close()
 	}
+}
+
+// A blocked pump still owns bytes after the exit drain closes its pipe.
+// Only replacement of the completed tag or agent shutdown abandons them.
+func (p *guestProc) discardOutput() {
+	p.mu.Lock()
+	p.discard = true
+	p.cond.Broadcast()
+	p.mu.Unlock()
 }
 
 func exitStatus(cmd *exec.Cmd) execenv.ExitStatus {
@@ -448,7 +466,9 @@ func (s *server) Output(ctx context.Context, req *connect.Request[guestv1.Output
 			return wire.Error(execenv.ErrInvalid)
 		}
 		at[name] = pos
-		p.sent[name] = pos
+	}
+	for name, pos := range at {
+		p.acked[name] = pos
 	}
 	p.cond.Broadcast()
 	names := make([]execenv.Stream, 0, len(at))
@@ -456,7 +476,7 @@ func (s *server) Output(ctx context.Context, req *connect.Request[guestv1.Output
 		names = append(names, name)
 	}
 	p.mu.Unlock()
-	if err := stream.Send(&guestv1.OutputResponse{Event: &guestv1.OutputResponse_Opened{Opened: &guestv1.Empty{}}}); err != nil {
+	if err := stream.Send(&guestv1.OutputResponse{First: wire.OffsetsTo(at), Event: &guestv1.OutputResponse_Opened{Opened: &guestv1.Empty{}}}); err != nil {
 		return err
 	}
 	stop := context.AfterFunc(ctx, func() {
@@ -465,7 +485,7 @@ func (s *server) Output(ctx context.Context, req *connect.Request[guestv1.Output
 		p.mu.Unlock()
 	})
 	defer stop()
-	next := 0
+	next, remaining := 0, outputWindow
 	for {
 		p.mu.Lock()
 		var msg *guestv1.OutputResponse
@@ -477,7 +497,7 @@ func (s *server) Output(ctx context.Context, req *connect.Request[guestv1.Output
 			for range names {
 				name := names[next%len(names)]
 				next++
-				if data := p.rings[name].Read(at[name], wire.ChunkSize); len(data) > 0 {
+				if data := p.rings[name].Read(at[name], min(remaining, wire.ChunkSize)); len(data) > 0 {
 					msg = &guestv1.OutputResponse{Event: &guestv1.OutputResponse_Data{Data: &guestv1.Chunk{Stream: string(name), Data: data, Offset: at[name]}}}
 					at[name] += uint64(len(data))
 					break
@@ -497,13 +517,9 @@ func (s *server) Output(ctx context.Context, req *connect.Request[guestv1.Output
 		if msg.GetExit() != nil {
 			return nil
 		}
-		// What was sent is the reader's: the pump may run that far ahead.
-		if data := msg.GetData(); data != nil {
-			p.mu.Lock()
-			name := execenv.Stream(data.GetStream())
-			p.sent[name] = data.GetOffset() + uint64(len(data.GetData()))
-			p.cond.Broadcast()
-			p.mu.Unlock()
+		remaining -= len(msg.GetData().GetData())
+		if remaining == 0 {
+			return stream.Send(&guestv1.OutputResponse{Event: &guestv1.OutputResponse_Checkpoint{Checkpoint: &guestv1.Empty{}}})
 		}
 	}
 }
@@ -636,7 +652,7 @@ func (s *server) CloseFeed(_ context.Context, req *connect.Request[guestv1.Proce
 
 func (s *server) ResizeProcess(_ context.Context, req *connect.Request[guestv1.ResizeRequest]) (*connect.Response[guestv1.Empty], error) {
 	window, ok := wire.WindowFrom(req.Msg.GetWindow())
-	if !ok {
+	if !ok || execenv.ValidateWindow(window) != nil {
 		return nil, wire.Error(execenv.ErrInvalid)
 	}
 	p, err := s.live(req.Msg.GetProcess())
@@ -683,7 +699,12 @@ func (s *server) SignalProcess(_ context.Context, req *connect.Request[guestv1.S
 	if s.procs[p.spec.Tag] != p || p.done() {
 		return nil, wire.Error(execenv.ErrClosed)
 	}
-	signalSession(p.cmd, sig)
+	if err := signalSession(p.cmd, sig); err != nil {
+		if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
+			return nil, wire.Error(execenv.ErrClosed)
+		}
+		return nil, wire.Error(execenv.ErrUnavailable)
+	}
 	return connect.NewResponse(&guestv1.Empty{}), nil
 }
 
@@ -708,8 +729,9 @@ func (s *server) stopAll() {
 	}
 	s.mu.Unlock()
 	for _, p := range procs {
+		p.discardOutput()
 		if !p.done() {
-			signalSession(p.cmd, syscall.SIGKILL)
+			_ = signalSession(p.cmd, syscall.SIGKILL)
 		}
 	}
 	if s.workload != nil {

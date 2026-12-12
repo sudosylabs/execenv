@@ -17,10 +17,8 @@
 // its screen.
 //
 // The helper records the contained workload's processes from the guest
-// kernel's process events, outside the workload, and streams them to the
-// host as soon as they are taken. A bounded queue between the kernel and
-// the link counts what a slow link cannot carry, so the workload never
-// waits on the log. The Client retains the events on the host until the
-// caller acknowledges them. A helper whose kernel lacks process events says
-// so in its handshake, and the host refuses it.
+// kernel's process events outside the workload. It retains a bounded
+// log in the guest and serves pages to the host until acknowledgement.
+// Overflow produces a count. A failed source prevents new process starts
+// and handshakes, while an existing link can drain the recorded prefix.
 package agent

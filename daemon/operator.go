@@ -54,7 +54,11 @@ const (
 
 // OperatorReply is the answer to every operator request.
 type OperatorReply struct {
-	State DrainState `json:"state"`
+	// Activation identifies the maintenance request seen at startup, and
+	// Generation identifies the selected release. Neither is a credential.
+	Activation string     `json:"activation,omitempty"`
+	Generation string     `json:"generation,omitempty"`
+	State      DrainState `json:"state"`
 	// Grants is how many grants the daemon holds, including starting ones.
 	Grants int `json:"grants"`
 	// Durable says the grants survive a restart of the daemon.
@@ -77,10 +81,14 @@ type drainable interface {
 
 // drain owns the daemon's drain state over one host.
 type drain struct {
-	host     execenv.Host
-	adapter  drainable
-	mu       sync.Mutex
-	draining bool
+	host       execenv.Host
+	adapter    drainable
+	mu         sync.Mutex
+	draining   bool
+	owner      string
+	lastOwner  string
+	activation string
+	generation string
 }
 
 func newDrain(host execenv.Host) (*drain, error) {
@@ -93,21 +101,50 @@ func newDrain(host execenv.Host) (*drain, error) {
 
 // do applies op and reports the resulting state.
 func (d *drain) do(ctx context.Context, op OperatorOp) (OperatorReply, error) {
+	return d.apply(ctx, operatorRequest{Op: op})
+}
+
+const (
+	holdAdmission    OperatorOp = "hold"
+	releaseAdmission OperatorOp = "release"
+)
+
+func (d *drain) apply(ctx context.Context, req operatorRequest) (OperatorReply, error) {
 	d.mu.Lock()
-	switch op {
+	defer d.mu.Unlock()
+	switch req.Op {
+	case holdAdmission:
+		if req.Owner == "" || d.owner != "" && d.owner != req.Owner {
+			return OperatorReply{}, errors.New("maintenance ownership conflict")
+		}
+		d.owner = req.Owner
+		d.draining = true
+		d.adapter.SetDraining(true)
+	case releaseAdmission:
+		if req.Owner != "" && d.owner == "" && d.lastOwner == req.Owner {
+			break
+		}
+		if req.Owner == "" || d.owner != req.Owner {
+			return OperatorReply{}, errors.New("maintenance ownership conflict")
+		}
+		d.lastOwner = d.owner
+		d.owner = ""
+		d.draining = !req.Reopen
+		d.adapter.SetDraining(d.draining)
 	case OperatorStatus:
 	case OperatorDrain:
 		d.draining = true
 		d.adapter.SetDraining(true)
 	case OperatorUndrain:
+		if d.owner != "" {
+			return OperatorReply{}, errors.New("maintenance in progress")
+		}
 		d.draining = false
 		d.adapter.SetDraining(false)
 	default:
-		d.mu.Unlock()
 		return OperatorReply{}, execenv.ErrInvalid
 	}
 	draining := d.draining
-	d.mu.Unlock()
 	report, err := d.host.Ready(ctx)
 	if err != nil {
 		return OperatorReply{}, err
@@ -123,7 +160,7 @@ func (d *drain) do(ctx context.Context, op OperatorOp) (OperatorReply, error) {
 	case draining:
 		state = DrainDraining
 	}
-	reply := OperatorReply{State: state, Grants: held, Durable: d.adapter.DurableGrants()}
+	reply := OperatorReply{Activation: d.activation, Generation: d.generation, State: state, Grants: held, Durable: d.adapter.DurableGrants()}
 	for _, image := range d.adapter.ImagesInUse() {
 		reply.Images = append(reply.Images, string(image))
 	}
@@ -160,6 +197,10 @@ func ServeOperator(ctx context.Context, ln net.Listener, host execenv.Host) erro
 		_ = ln.Close()
 		return err
 	}
+	return d.serve(ctx, ln)
+}
+
+func (d *drain) serve(ctx context.Context, ln net.Listener) error {
 	go func() {
 		<-ctx.Done()
 		_ = ln.Close()
@@ -179,13 +220,15 @@ func ServeOperator(ctx context.Context, ln net.Listener, host execenv.Host) erro
 const operatorTimeout = 10 * time.Second
 
 type operatorRequest struct {
-	Op OperatorOp `json:"op"`
+	Op     OperatorOp `json:"op"`
+	Owner  string     `json:"owner,omitempty"`
+	Reopen bool       `json:"reopen,omitempty"`
 }
 
 func serveOperatorConn(ctx context.Context, conn net.Conn, d *drain) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(operatorTimeout))
-	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	line, err := bufio.NewReader(conn).ReadSlice('\n')
 	if err != nil {
 		return
 	}
@@ -195,7 +238,7 @@ func serveOperatorConn(ctx context.Context, conn net.Conn, d *drain) {
 		reply.Error = "invalid request"
 	} else {
 		opCtx, cancel := context.WithTimeout(ctx, operatorTimeout)
-		reply, err = d.do(opCtx, req.Op)
+		reply, err = d.apply(opCtx, req)
 		cancel()
 		if err != nil {
 			reply = OperatorReply{Error: err.Error()}
@@ -214,6 +257,21 @@ var ErrNoOperator = errors.New("execenv: daemon not answering on the operator so
 
 // Operate sends op to the daemon's operator socket at path.
 func Operate(ctx context.Context, path string, op OperatorOp) (OperatorReply, error) {
+	return request(ctx, path, operatorRequest{Op: op})
+}
+
+// HoldAdmission attaches a private maintenance owner to the drain. The
+// ordinary undrain command cannot override a running manager.
+func HoldAdmission(ctx context.Context, path, owner string) (OperatorReply, error) {
+	return request(ctx, path, operatorRequest{Op: holdAdmission, Owner: owner})
+}
+
+// ReleaseAdmission ends a matching maintenance hold.
+func ReleaseAdmission(ctx context.Context, path, owner string, reopen bool) (OperatorReply, error) {
+	return request(ctx, path, operatorRequest{Op: releaseAdmission, Owner: owner, Reopen: reopen})
+}
+
+func request(ctx context.Context, path string, req operatorRequest) (OperatorReply, error) {
 	if path == "" {
 		return OperatorReply{}, execenv.Error("operator", execenv.ErrInvalid)
 	}
@@ -227,7 +285,7 @@ func Operate(ctx context.Context, path string, op OperatorOp) (OperatorReply, er
 		deadline = when
 	}
 	_ = conn.SetDeadline(deadline)
-	raw, err := json.Marshal(operatorRequest{Op: op})
+	raw, err := json.Marshal(req)
 	if err != nil {
 		return OperatorReply{}, execenv.Error("operator", err)
 	}

@@ -6,6 +6,7 @@
 package files
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/archive"
 	"github.com/sudosylabs/execenv/internal/content"
+	"github.com/sudosylabs/execenv/internal/tree"
 )
 
 // FS is one workspace.
@@ -30,8 +32,10 @@ type FS struct {
 	stage string
 	// Own, when set, hands a created path to the workload's user.
 	Own func(*os.Root, string) error
-	// transfers holds a lock per resumable transfer.
-	transfers sync.Map
+	// mu excludes readers while a multi-path change is being published.
+	mu         sync.RWMutex
+	transferMu sync.Mutex
+	transfers  map[string]*transferLock
 }
 
 // New serves home, staging under stage, which must be on the same disk and
@@ -42,6 +46,21 @@ func New(home, stage string) (*FS, error) {
 	}
 	return &FS{home: home, stage: stage}, nil
 }
+
+// Home is the workspace on the staging filesystem.
+func (f *FS) Home() string { return f.home }
+
+// Exclusive serializes publication with other changes and new reads. An
+// export to a slow client must never keep the workload stopped.
+func (f *FS) Exclusive(effect func() error) error {
+	if !f.mu.TryLock() {
+		return execenv.ErrBusy
+	}
+	defer f.mu.Unlock()
+	return effect()
+}
+
+func direct(effect func() error) error { return effect() }
 
 func (f *FS) workspace() (*os.Root, error) {
 	root, err := os.OpenRoot(f.home)
@@ -91,6 +110,8 @@ func info(root *os.Root, name, rel string, digest bool) (execenv.FileInfo, error
 
 // Stat describes one path.
 func (f *FS) Stat(name string, digest bool) (execenv.FileInfo, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 	rel, err := directoryPath(name)
 	if err != nil {
 		return execenv.FileInfo{}, err
@@ -105,6 +126,8 @@ func (f *FS) Stat(name string, digest bool) (execenv.FileInfo, error) {
 
 // List walks dir to depth.
 func (f *FS) List(dir string, depth int, digest bool) ([]execenv.FileInfo, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 	if depth < 1 {
 		depth = 1
 	}
@@ -154,6 +177,8 @@ func (f *FS) List(dir string, depth int, digest bool) ([]execenv.FileInfo, error
 
 // ReadFile opens a regular file at offset.
 func (f *FS) ReadFile(name string, offset int64) (io.ReadCloser, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 	if execenv.ValidatePath(name) != nil {
 		return nil, execenv.ErrInvalid
 	}
@@ -183,21 +208,17 @@ func (f *FS) ReadFile(name string, offset int64) (io.ReadCloser, error) {
 // WriteFile stages body, checks the expected digest, then renames it into
 // place.
 func (f *FS) WriteFile(name string, body io.Reader, opts execenv.WriteOptions) (execenv.FileInfo, error) {
-	if execenv.ValidatePath(name) != nil || body == nil {
+	return f.WriteFileAtCommit(name, body, opts, direct)
+}
+
+// WriteFileAtCommit streams and prepares the private file before asking
+// commit to fence the writer and stop the workload for publication.
+func (f *FS) WriteFileAtCommit(name string, body io.Reader, opts execenv.WriteOptions, commit func(func() error) error) (execenv.FileInfo, error) {
+	if execenv.ValidatePath(name) != nil || body == nil || commit == nil {
 		return execenv.FileInfo{}, execenv.ErrInvalid
 	}
-	root, err := f.workspace()
-	if err != nil {
-		return execenv.FileInfo{}, err
-	}
-	defer root.Close()
-	parent, err := openDirectory(root, path.Dir(name))
-	if err != nil {
-		return execenv.FileInfo{}, err
-	}
-	defer parent.Close()
-	base := path.Base(name)
 	var stage *os.File
+	var err error
 	if opts.TransferID == "" {
 		if opts.Offset != 0 {
 			return execenv.FileInfo{}, execenv.ErrInvalid
@@ -237,16 +258,18 @@ func (f *FS) WriteFile(name string, body io.Reader, opts execenv.WriteOptions) (
 		}
 		return execenv.FileInfo{}, content.DiskError(err)
 	}
-	// The whole body is here: from now on the transfer is used up, whether
-	// the write lands or is refused.
-	defer os.Remove(staged)
+	// A named upload refused before publication can retry at its full
+	// offset. Successful publication moves the stage out of this directory.
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(staged)
+		}
+	}()
 	sum := sha256.New()
 	size, err := hashFile(staged, sum)
 	if err != nil {
 		return execenv.FileInfo{}, content.DiskError(err)
-	}
-	if err := expect(parent, base, opts.ExpectedSHA256); err != nil {
-		return execenv.FileInfo{}, err
 	}
 	mode := os.FileMode(0o644)
 	if opts.Executable {
@@ -268,8 +291,29 @@ func (f *FS) WriteFile(name string, body io.Reader, opts execenv.WriteOptions) (
 	if err != nil {
 		return execenv.FileInfo{}, notFound(err)
 	}
-	if err := publish(staging, stagedName, parent, base); err != nil {
-		return execenv.FileInfo{}, content.DiskError(err)
+	err = commit(func() error {
+		return f.Exclusive(func() error {
+			root, err := f.workspace()
+			if err != nil {
+				return err
+			}
+			defer root.Close()
+			parent, err := openDirectory(root, path.Dir(name))
+			if err != nil {
+				return err
+			}
+			defer parent.Close()
+			base := path.Base(name)
+			if err := expect(parent, base, opts.ExpectedSHA256); err != nil {
+				return err
+			}
+			return publish(staging, stagedName, parent, base, opts.ExpectedSHA256 == execenv.ExpectAbsent)
+		})
+	})
+	if err != nil {
+		keep = opts.TransferID != "" && (errors.Is(err, execenv.ErrBusy) || errors.Is(err, execenv.ErrFrozen) ||
+			errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+		return execenv.FileInfo{}, err
 	}
 	return execenv.FileInfo{Path: name, Executable: opts.Executable, Size: size, SHA256: hex.EncodeToString(sum.Sum(nil)), Modified: st.ModTime()}, nil
 }
@@ -288,12 +332,42 @@ func (f *FS) TransferOffset(id string) (int64, error) {
 	return f.offset(id)
 }
 
-// lockTransfer serializes the writes and reads of one transfer.
+type transferLock struct {
+	mu    sync.Mutex
+	users int
+}
+
+// lockTransfer keeps one lock only while a transfer has active or waiting
+// users. Expiry skips busy transfers instead of waiting behind an upload.
 func (f *FS) lockTransfer(id string) func() {
-	v, _ := f.transfers.LoadOrStore(id, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	return f.acquireTransfer(id, true)
+}
+
+func (f *FS) acquireTransfer(id string, wait bool) func() {
+	f.transferMu.Lock()
+	if f.transfers == nil {
+		f.transfers = make(map[string]*transferLock)
+	}
+	lock := f.transfers[id]
+	if lock == nil {
+		lock = &transferLock{}
+		f.transfers[id] = lock
+	} else if !wait {
+		f.transferMu.Unlock()
+		return nil
+	}
+	lock.users++
+	f.transferMu.Unlock()
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		f.transferMu.Lock()
+		defer f.transferMu.Unlock()
+		lock.users--
+		if lock.users == 0 {
+			delete(f.transfers, id)
+		}
+	}
 }
 
 func (f *FS) offset(id string) (int64, error) {
@@ -322,7 +396,11 @@ func (f *FS) expire() {
 			continue
 		}
 		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > execenv.TransferExpiry {
-			_ = os.Remove(filepath.Join(f.stage, e.Name()))
+			id := strings.TrimPrefix(e.Name(), "transfer-")
+			if unlock := f.acquireTransfer(id, false); unlock != nil {
+				_, _ = f.offset(id) // recheck age under the lock
+				unlock()
+			}
 		}
 	}
 }
@@ -372,6 +450,10 @@ func (f *FS) own(root *os.Root, name string) error {
 
 // MakeDirectory makes one directory, or every missing parent too.
 func (f *FS) MakeDirectory(name string, parents bool) error {
+	if !f.mu.TryLock() {
+		return execenv.ErrBusy
+	}
+	defer f.mu.Unlock()
 	if execenv.ValidatePath(name) != nil {
 		return execenv.ErrInvalid
 	}
@@ -380,33 +462,47 @@ func (f *FS) MakeDirectory(name string, parents bool) error {
 		return err
 	}
 	defer root.Close()
+	// Only undo paths created by this call, in child-first order. A
+	// failed ownership handoff is a failed creation too.
+	var created []string
+	rollback := func(cause error) error {
+		for _, sub := range slices.Backward(created) {
+			if err := root.Remove(sub); err != nil {
+				return ErrUncertain
+			}
+		}
+		return cause
+	}
+	parts := strings.Split(name, "/")
+	start := len(parts) - 1
 	if parents {
-		parts := strings.Split(name, "/")
-		for i := range parts {
-			sub := strings.Join(parts[:i+1], "/")
-			if err := root.Mkdir(sub, 0o755); err != nil {
-				if st, serr := root.Lstat(sub); serr == nil && st.IsDir() {
+		start = 0
+	}
+	for i := start; i < len(parts); i++ {
+		sub := strings.Join(parts[:i+1], "/")
+		if err := root.Mkdir(sub, 0o755); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				if st, serr := root.Lstat(sub); parents && serr == nil && st.IsDir() {
 					continue
 				}
-				return content.DiskError(err)
+				return rollback(execenv.ErrConflict)
 			}
-			if err := f.own(root, sub); err != nil {
-				return err
-			}
+			return rollback(notFound(err))
 		}
-		return nil
-	}
-	if err := root.Mkdir(name, 0o755); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return execenv.ErrConflict
+		created = append(created, sub)
+		if err := f.own(root, sub); err != nil {
+			return rollback(content.DiskError(err))
 		}
-		return notFound(err)
 	}
-	return f.own(root, name)
+	return nil
 }
 
 // Move renames from to to.
 func (f *FS) Move(from, to string) error {
+	if !f.mu.TryLock() {
+		return execenv.ErrBusy
+	}
+	defer f.mu.Unlock()
 	if execenv.ValidatePath(from) != nil || execenv.ValidatePath(to) != nil || strings.HasPrefix(to+"/", from+"/") {
 		return execenv.ErrInvalid
 	}
@@ -415,21 +511,41 @@ func (f *FS) Move(from, to string) error {
 		return err
 	}
 	defer root.Close()
-	if _, err := root.Lstat(from); err != nil {
+	info, err := root.Lstat(from)
+	if err != nil {
 		return notFound(err)
 	}
-	if _, err := root.Lstat(to); err == nil {
-		return execenv.ErrConflict
+	if info.IsDir() {
+		if err := fs.WalkDir(root.FS(), from, func(name string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return notFound(err)
+			}
+			_, err = tree.Rebase(name, from, to)
+			return err
+		}); err != nil {
+			return err
+		}
 	}
-	if st, err := root.Lstat(path.Dir(to)); err != nil || !st.IsDir() {
-		return execenv.ErrNotFound
+	src, err := openDirectory(root, path.Dir(from))
+	if err != nil {
+		return err
 	}
-	return content.DiskError(root.Rename(from, to))
+	defer src.Close()
+	dst, err := openDirectory(root, path.Dir(to))
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	return publish(src, path.Base(from), dst, path.Base(to), true)
 }
 
 // Remove deletes a file, or a directory: an empty one, or any with
 // recursive.
 func (f *FS) Remove(name string, recursive bool) error {
+	if !f.mu.TryLock() {
+		return execenv.ErrBusy
+	}
+	defer f.mu.Unlock()
 	if execenv.ValidatePath(name) != nil {
 		return execenv.ErrInvalid
 	}
@@ -456,23 +572,19 @@ func (f *FS) Remove(name string, recursive bool) error {
 
 // Import unpacks archive under dir, all or nothing.
 func (f *FS) Import(dir string, r io.Reader) error {
-	if r == nil {
+	return f.ImportAtCommit(dir, r, direct)
+}
+
+// ImportAtCommit stages all entries before asking commit to fence and
+// stop the workload for the all-or-nothing publication.
+func (f *FS) ImportAtCommit(dir string, r io.Reader, commit func(func() error) error) error {
+	if r == nil || commit == nil {
 		return execenv.ErrInvalid
 	}
 	rel, err := directoryPath(dir)
 	if err != nil {
 		return err
 	}
-	workspace, err := f.workspace()
-	if err != nil {
-		return err
-	}
-	defer workspace.Close()
-	target, err := openDirectory(workspace, rel)
-	if err != nil {
-		return err
-	}
-	defer target.Close()
 	stage, err := os.MkdirTemp(f.stage, "import-")
 	if err != nil {
 		return content.DiskError(err)
@@ -485,6 +597,9 @@ func (f *FS) Import(dir string, r io.Reader) error {
 	defer root.Close()
 	var tops []string
 	_, err = archive.Read(r, func(e archive.Entry, body io.Reader) error {
+		if err := execenv.ValidatePath(path.Join(dir, e.Path)); err != nil {
+			return err
+		}
 		if !strings.Contains(e.Path, "/") {
 			tops = append(tops, e.Path)
 		}
@@ -516,13 +631,6 @@ func (f *FS) Import(dir string, r io.Reader) error {
 	if _, err := io.Copy(io.Discard, r); err != nil {
 		return err
 	}
-	for _, top := range tops {
-		if _, err := target.Lstat(top); err == nil {
-			return execenv.ErrConflict
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return content.DiskError(err)
-		}
-	}
 	if f.Own != nil {
 		if err := fs.WalkDir(root.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
 			if err != nil || p == "." {
@@ -533,22 +641,42 @@ func (f *FS) Import(dir string, r io.Reader) error {
 			return err
 		}
 	}
-	var moved []string
-	for _, top := range tops {
-		if err := publish(root, top, target, top); err != nil {
-			var rollback error
-			for _, back := range moved {
-				rollback = errors.Join(rollback, publish(target, back, root, back))
+	return commit(func() error {
+		return f.Exclusive(func() error {
+			workspace, err := f.workspace()
+			if err != nil {
+				return err
 			}
-			return errors.Join(content.DiskError(err), rollback)
-		}
-		moved = append(moved, top)
-	}
-	return nil
+			defer workspace.Close()
+			target, err := openDirectory(workspace, rel)
+			if err != nil {
+				return err
+			}
+			defer target.Close()
+			for i, top := range tops {
+				if err := publish(root, top, target, top, true); err != nil {
+					var rollback error
+					for _, back := range tops[:i] {
+						rollback = errors.Join(rollback, publish(target, back, root, back, true))
+					}
+					if rollback != nil {
+						return ErrUncertain
+					}
+					return err
+				}
+			}
+			return nil
+		})
+	})
 }
+
+// ErrUncertain means a partial mutation could not be rolled back.
+var ErrUncertain = errors.Join(execenv.ErrUnavailable, errors.New("file rollback failed"))
 
 // Export writes an archive of paths to w.
 func (f *FS) Export(paths []string, codec archive.Codec, w io.Writer) error {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 	root, err := f.workspace()
 	if err != nil {
 		return err

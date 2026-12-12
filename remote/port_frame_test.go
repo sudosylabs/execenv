@@ -24,7 +24,7 @@ type oversizePortHost struct {
 }
 
 func (oversizePortHost) Hello(context.Context, *connect.Request[execenvv1.HelloRequest]) (*connect.Response[execenvv1.HelloResponse], error) {
-	return connect.NewResponse(&execenvv1.HelloResponse{Protocol: protocol, Features: features}), nil
+	return connect.NewResponse(&execenvv1.HelloResponse{Protocol: protocol}), nil
 }
 
 func (oversizePortHost) ConnectPort(_ context.Context, stream *connect.BidiStream[execenvv1.PortFrame, execenvv1.PortFrame]) error {

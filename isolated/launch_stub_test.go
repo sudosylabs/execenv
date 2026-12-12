@@ -251,6 +251,11 @@ func (l *recordingLauncher) Start(ctx context.Context, req startRequest) (instan
 		return nil, l.fail
 	}
 	if req.Restore != nil && !req.Restore.Start {
+		if req.Restore.beforeResume != nil {
+			if err := req.Restore.beforeResume(machine{}); err != nil {
+				return nil, err
+			}
+		}
 		for _, inst := range l.instances {
 			inst.mu.Lock()
 			if inst.saved == req.Restore.Dir {
@@ -434,7 +439,7 @@ type recordingAttacher struct {
 	last   *netAttach
 }
 
-func (a *recordingAttacher) Setup(id execenv.ID, dests []string) (*netAttach, error) {
+func (a *recordingAttacher) Setup(att netAttach, dests []string) (*netAttach, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.setups++
@@ -443,7 +448,7 @@ func (a *recordingAttacher) Setup(id execenv.ID, dests []string) (*netAttach, er
 	if err != nil {
 		return nil, err
 	}
-	att := planAttach(id, allow)
+	att.Allow = allow
 	a.last = &att
 	return &att, nil
 }

@@ -25,10 +25,11 @@ type Index struct {
 
 // IndexImage is one published disk. Rootfs is the download name.
 type IndexImage struct {
-	ID     string      `json:"id"`
-	Rootfs string      `json:"rootfs,omitempty"`
-	Parts  []IndexPart `json:"rootfs_parts,omitempty"`
-	Hash   string      `json:"hash"`
+	kernelSum, rootfsSum string
+	ID                   string      `json:"id"`
+	Rootfs               string      `json:"rootfs,omitempty"`
+	Parts                []IndexPart `json:"rootfs_parts,omitempty"`
+	Hash                 string      `json:"hash"`
 }
 
 type IndexPart struct {
@@ -77,39 +78,36 @@ func (idx Index) lookup(id string) (IndexImage, error) {
 	return IndexImage{}, wrap("catalog", fmt.Errorf("%w: %s", execenv.ErrUnknownImage, id))
 }
 
-func (img IndexImage) fetchRootfs(base, dest string) (result error) {
+func (img IndexImage) fetchRootfs(base, dest string, budget *catalogBudget) (result error) {
 	if len(img.Parts) == 0 {
-		return fetchURL(base+"/"+url.PathEscape(filepath.Base(img.Rootfs)), dest)
+		return fetchTo(base+"/"+url.PathEscape(filepath.Base(img.Rootfs)), dest, budget)
 	}
 	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
 	defer func() { result = errors.Join(result, out.Close()) }()
-	for _, part := range img.Parts {
-		if err := appendPart(base, out, part); err != nil {
-			return err
+	for i, part := range img.Parts {
+		if err := appendPart(base, catalogWriter{out, budget}, part); err != nil {
+			return fmt.Errorf("catalog part %d: %w", i+1, err)
 		}
 	}
-	return nil
+	return publishMode(out)
 }
 
 func appendPart(base string, out io.Writer, part IndexPart) error {
-	resp, err := httpClient.Get(base + "/" + url.PathEscape(part.Name))
+	body, err := fetchAsset(base + "/" + url.PathEscape(part.Name))
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("download catalog part %q: %s", part.Name, resp.Status)
-	}
+	defer body.Close()
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(resp.Body, part.Size+1))
+	n, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(body, part.Size+1))
 	if err != nil {
 		return err
 	}
 	if n != part.Size || hex.EncodeToString(hash.Sum(nil)) != part.SHA256 {
-		return fmt.Errorf("catalog part %q failed size or digest verification", part.Name)
+		return errors.New("failed size or digest verification")
 	}
 	return nil
 }

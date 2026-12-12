@@ -10,9 +10,7 @@ option go_package = "github.com/sudosylabs/execenv/internal/gen/execenv/v1;exece
 
 // HostService is one machine that occupies grants.
 service HostService {
-  // Hello is the first call a client makes. It names the features the
-  // client needs; the host refuses with failed_precondition and an
-  // ErrorDetail naming the first one it does not offer.
+  // Both ends require the same protocol version before using the host.
   rpc Hello(HelloRequest) returns (HelloResponse);
   rpc GetReport(GetReportRequest) returns (Report);
   // EnsureGrant creates the grant named by the spec, or returns it when it
@@ -115,13 +113,16 @@ message DeleteSeedRequest {
 message DeleteSeedResponse {}
 
 message HelloRequest {
-  repeated string required_features = 1;
+  reserved 1;
+  reserved "required_features";
+  uint32 protocol = 2;
 }
 
 message HelloResponse {
   // protocol is the major version of this schema the host serves.
   uint32 protocol = 1;
-  repeated string features = 2;
+  reserved 2;
+  reserved "features";
   bool isolated = 3;
   string release = 4;
 }
@@ -153,6 +154,27 @@ message Report {
   Resources grant_max = 13;
   // templates are the saved machines grants start from instead of booting.
   repeated TemplateStatus templates = 14;
+  OperationalStats operations = 15;
+}
+
+// Cumulative counters for the host process. Durations are nanoseconds.
+// The last two fields are gauges over currently held grants.
+message OperationalStats {
+  uint64 transitions = 1;
+  uint64 unconfirmed_transitions = 2;
+  uint64 transition_nanos = 3;
+  uint64 cleanup_attempts = 4;
+  uint64 cleanup_retries = 5;
+  uint64 cleanup_failures = 6;
+  uint64 cleanup_nanos = 7;
+  uint64 capacity_refusals = 8;
+  uint64 refused_admission_nanos = 9;
+  uint64 recorder_read_failures = 10;
+  uint64 recorder_read_nanos = 11;
+  uint64 observation_scans = 12;
+  uint64 observation_scan_nanos = 13;
+  uint64 pending_observations = 14;
+  uint64 unconfirmed_grants = 15;
 }
 
 message TemplateStatus {
@@ -202,7 +224,7 @@ message EnsureGrantResponse {
 message RevokeGrantRequest {
   string grant_id = 1;
   // epoch, when set, revokes only that incarnation; another one is
-  // ErrConflict.
+  // already retired and succeeds without affecting the replacement.
   string epoch = 2;
 }
 

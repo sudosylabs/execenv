@@ -12,11 +12,12 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 )
 
 func TestRevokeWhilePortDialBlocked(t *testing.T) {
-	host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
+	host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
 	if err != nil {
 		t.Fatal(err)
 	}

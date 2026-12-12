@@ -9,6 +9,7 @@ import (
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/daemon"
+	"github.com/sudosylabs/execenv/internal/hostplatform"
 )
 
 // Install fetches one catalog id from the release channel onto an already
@@ -26,87 +27,89 @@ func Install(opts Options, id string, stdout io.Writer) error {
 		return wrap("install", fmt.Errorf("lock host configuration: %w", err))
 	}
 	defer lock.Close()
+	if err := opts.requireIdle(); err != nil {
+		return err
+	}
 	if err := opts.guardRestart(); err != nil {
 		return wrap("install", err)
 	}
-	installed, err := installImage(opts, id)
+	doc, err := loadHost(opts.configPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return wrap("install", errors.New("host config missing; run execenvctl bootstrap first"))
+	}
 	if err != nil {
 		return err
 	}
-	if err := opts.reloadUnit(); err != nil {
-		return wrap("install", fmt.Errorf("%s is in host config but the daemon was not restarted: %w", installed, err))
+	opts.catalogBytes = doc.CatalogBytes
+	if _, err := opts.reclaim(); err != nil {
+		return err
+	}
+	base, err := opts.releaseBase()
+	if err != nil {
+		return err
+	}
+	idx, err := opts.fetchIndex(base, nil)
+	if err != nil {
+		return err
+	}
+	entry, err := idx.lookup(id)
+	if err != nil {
+		return err
+	}
+	image, err := prepareCatalogImage(opts, base, idx.Kernel, entry, doc.Images)
+	if err != nil {
+		return wrap("install", err)
+	}
+	next := doc
+	next.Images = append([]daemon.Image(nil), doc.Images...)
+	upsertImage(&next, image)
+	if err := opts.publishCatalog(doc, next, ""); err != nil {
+		return wrap("install", err)
+	}
+	if _, err := opts.reclaim(); err != nil {
+		return wrap("install", err)
 	}
 	if stdout != nil {
-		fmt.Fprintf(stdout, "installed=%s\n", installed)
+		fmt.Fprintf(stdout, "installed=%s\n", id)
 		fmt.Fprintln(stdout, "hash=written to config")
 	}
 	return nil
 }
 
-// installImage fetches, verifies and records one catalog id without
-// restarting the daemon. It returns the installed id.
-func installImage(opts Options, id string) (string, error) {
-	doc, err := loadHost(opts.configPath())
+// publishCatalog checks the drain reply after staging, then keeps admission
+// held through the durable configuration write and startup acknowledgement.
+func (o Options) publishCatalog(before, after daemon.Config, removing string) (result error) {
+	m, reply, err := o.hold()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", wrap("install", fmt.Errorf("host config missing; run execenvctl bootstrap first"))
-		}
-		return "", err
-	}
-	token := doc.Token
-	base, err := opts.releaseBase()
-	if err != nil {
-		return "", err
-	}
-	raw, err := fetchBytes(base + "/index.json")
-	if err != nil {
-		return "", err
-	}
-	idx, err := parseIndex(raw)
-	if err != nil {
-		return "", err
-	}
-	entry, err := idx.lookup(id)
-	if err != nil {
-		return "", err
-	}
-	image, err := prepareCatalogImage(opts, base, idx.Kernel, entry, doc.Images)
-	if err != nil {
-		return "", wrap("install", err)
-	}
-	upsertImage(&doc, image)
-	if err := daemon.Save(opts.configPath(), doc); err != nil {
-		return "", err
-	}
-	again, err := loadHost(opts.configPath())
-	if err != nil {
-		return "", err
-	}
-	if again.Token != token {
-		return "", wrap("install", fmt.Errorf("host token changed"))
-	}
-	return entry.ID, nil
-}
-
-// reloadUnit restarts a running daemon, after guardRestart agrees.
-func (o Options) reloadUnit() error {
-	if err := o.guardRestart(); err != nil {
 		return err
 	}
-	if o.Reload != nil {
-		return o.Reload()
+	defer m.abort(&result)
+	if !o.Force {
+		if err := restartVerdict(m.Restart, reply, nil); err != nil {
+			return err
+		}
 	}
-	return restartActiveUnit()
-}
-
-func restartActiveUnit() error {
-	if _, err := exec.LookPath("systemctl"); err != nil {
-		return nil
+	if removing != "" {
+		if imageInUse(reply, removing) {
+			return fmt.Errorf("%w: live grants were started from %s; revoke them first", errImageInUse, removing)
+		}
+		if reply.State == "" {
+			if err := o.checkUpgrade(); err != nil {
+				return err
+			}
+		}
 	}
-	if err := exec.Command("systemctl", "is-active", "--quiet", unitName).Run(); err != nil {
-		return nil
+	m.Phase = hostplatform.Publishing
+	if err := m.Save(o.configPath()); err != nil {
+		return err
 	}
-	return restartUnit()
+	if err := daemon.Save(o.configPath(), after); err != nil {
+		return err
+	}
+	if err := m.restart(); err != nil {
+		return errors.Join(fmt.Errorf("activating catalog: %w", err), daemon.Save(o.configPath(), before))
+	}
+	return m.finish()
 }
 
 func restartUnit() error {

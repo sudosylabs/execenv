@@ -36,7 +36,7 @@ Use a branch name that describes the outcome, such as `feat/observation-lag`,
 
 You need:
 
-- Go 1.26.11 or newer (see `go.mod`)
+- Go 1.26.12 or newer (see `go.mod`)
 - GNU Make
 - A POSIX shell
 
@@ -48,6 +48,8 @@ network proofs are opt-in and need a Linux isolation host.
 ```bash
 make check          # generated code, test, race, and vet
 make build          # execenv and execenvctl, stamped when HEAD is a git tag
+make network        # opt-in, dedicated Linux namespace and root
+make process-events # opt-in, Linux process events, root and a C compiler
 make isolation      # opt-in; needs isolation hardware
 make certify        # opt-in; needs fixture disks
 ```
@@ -76,6 +78,12 @@ bake, Docker, or isolation hardware to that gate.
 Grant callers import `github.com/sudosylabs/execenv` and
 `github.com/sudosylabs/execenv/remote`. They do not import the manager, the
 daemon, or the isolation adapter.
+
+Read [lifecycle and diagnostics](docs/lifecycle.md) for lock ownership,
+failure injection and recovery. The [wire reference](docs/protocol.md)
+covers compatibility. Changes to release inputs must also follow
+[release acceptance](docs/release-acceptance.md). Use the [review map](docs/audit-coverage.md)
+to locate regression coverage and hardware acceptance procedures.
 
 ## Engineering Expectations
 

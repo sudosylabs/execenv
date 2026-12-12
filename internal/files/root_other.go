@@ -9,4 +9,4 @@ import (
 
 const nonblock = 0
 
-func renameAt(*os.File, string, *os.File, string) error { return errors.ErrUnsupported }
+func renameAt(*os.File, string, *os.File, string, bool) error { return errors.ErrUnsupported }

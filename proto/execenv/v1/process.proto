@@ -20,10 +20,15 @@ service ProcessService {
   // a caller knows the attachment stands before any output. An error ends
   // it once the grant has ended.
   rpc AttachProcess(AttachProcessRequest) returns (stream OutputEvent);
+  // On failure, decimal Execenv-Input-From and Execenv-Input-Offset
+  // metadata carry the accepted half-open range when known. A missing
+  // range is uncertain. Retry the original bytes at their original offset.
   rpc WriteInput(WriteInputRequest) returns (WriteInputResponse);
   rpc CloseInput(CloseInputRequest) returns (CloseInputResponse);
   rpc ResizeProcess(ResizeProcessRequest) returns (ResizeProcessResponse);
   rpc SignalProcess(SignalProcessRequest) returns (SignalProcessResponse);
+  // ReleaseProcess forgets only the named, completed process incarnation.
+  rpc ReleaseProcess(ReleaseProcessRequest) returns (ReleaseProcessResponse);
   // Screen is a terminal process's screen now, as of an output offset.
   rpc GetScreen(GetScreenRequest) returns (Screen);
 }
@@ -137,6 +142,15 @@ message SignalProcessRequest {
 }
 
 message SignalProcessResponse {}
+
+message ReleaseProcessRequest {
+  Fence fence = 1;
+  string tag = 2;
+  int32 pid = 3;
+  google.protobuf.Timestamp started = 4;
+}
+
+message ReleaseProcessResponse {}
 
 message GetScreenRequest {
   string grant_id = 1;

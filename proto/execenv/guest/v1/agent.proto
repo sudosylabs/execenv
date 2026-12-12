@@ -25,20 +25,22 @@ service AgentService {
 
   // Processes, by tag. The guest runs them inside the contained workload
   // and keeps the newest output of each stream by absolute offset; the host
-  // keeps the longer history, grace and timeout.
+  // manages the attachment history, grace and timeout.
   rpc Spawn(SpawnRequest) returns (SpawnResponse);
   // ListProcesses describes every process the guest holds, so a restarted
   // host can adopt them.
   rpc ListProcesses(ListProcessesRequest) returns (ListProcessesResponse);
   // Output streams the process's output from the given offsets, each chunk
-  // with its stream and offset, then its exit. It opens with an empty event
-  // as soon as the guest has the process.
+  // with its stream and offset. A checkpoint ends one window. The host
+  // opens the next window with the offsets it has delivered. Only exit
+  // completes the process. Opening offsets are acquired together.
   rpc Output(OutputRequest) returns (stream OutputResponse);
   // Feed acknowledges the input offset after the process takes the bytes.
   rpc Feed(FeedRequest) returns (FeedResponse);
   rpc CloseFeed(ProcessRef) returns (Empty);
   rpc ResizeProcess(ResizeRequest) returns (Empty);
   rpc SignalProcess(SignalRequest) returns (Empty);
+  rpc ReleaseProcess(ProcessRef) returns (Empty);
   // ProcessScreen is a terminal process's screen, from the helper's own
   // headless terminal fed every byte the process wrote.
   rpc ProcessScreen(ProcessScreenRequest) returns (execenv.v1.Screen);
@@ -47,6 +49,8 @@ service AgentService {
   rpc ListeningPorts(Empty) returns (execenv.v1.ListeningPortsResponse);
 
   // Freeze closes I/O before the host pauses the machine; Thaw reopens it.
+  // Advance serializes a running fence with final workspace publication.
+  rpc Advance(execenv.v1.Fence) returns (Empty);
   rpc Freeze(FreezeRequest) returns (FreezeResponse);
   rpc Thaw(ThawRequest) returns (ThawResponse);
 
@@ -131,8 +135,11 @@ message OutputResponse {
     Chunk data = 1;
     execenv.v1.ExitStatus exit = 2;
     Empty opened = 3;
+    Empty checkpoint = 6;
   }
   google.protobuf.Timestamp ended = 4;
+  // Set only on opened. An earlier requested offset has been truncated.
+  map<string, uint64> first = 5;
 }
 
 message Chunk {
@@ -176,7 +183,10 @@ message FreezeRequest {}
 
 message FreezeResponse {}
 
-message ThawRequest {}
+message ThawRequest {
+  // Restore host wall time before accepting new process starts.
+  google.protobuf.Timestamp host_time = 1;
+}
 
 message ThawResponse {}
 

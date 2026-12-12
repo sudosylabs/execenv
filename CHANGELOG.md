@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Remote protocol 5 is required on both ends. Upgrade clients and hosts
+  together. Process release is mandatory. An epoch-scoped revoke leaves
+  a replacement untouched. An unscoped revoke targets the current ID.
+- Rebuild guest images with the matching protocol 7 helper.
+
 ## v0.9.1
 
 ### Fixed

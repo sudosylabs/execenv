@@ -204,8 +204,8 @@ func applyOne(next Snapshot, mut Mutation) error {
 			if key != mut.From && !strings.HasPrefix(key, mut.From+"/") {
 				continue
 			}
-			dest := mut.Path + strings.TrimPrefix(key, mut.From)
-			if err := execenv.ValidatePath(dest); err != nil {
+			dest, err := Rebase(key, mut.From, mut.Path)
+			if err != nil {
 				return err
 			}
 			if _, exists := next[dest]; exists {

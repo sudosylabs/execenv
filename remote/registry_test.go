@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/execenvtest"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 )
 
@@ -56,17 +59,19 @@ func TestRegistryForgetsOnlyTheRetiredEpoch(t *testing.T) {
 }
 
 func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
-	for _, lost := range []bool{false, true} {
-		name := "live"
-		if lost {
-			name = "lost"
-		}
+	for _, name := range []string{"live", "lost", "fenced", "frozen", "no-lookup"} {
+		lost := name == "lost"
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
+			host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
 			if err != nil {
 				t.Fatal(err)
+			}
+			var inner execenv.Host = host
+			if name == "no-lookup" {
+				// Expose only the public Host interface, without LookupEpoch.
+				inner = struct{ execenv.Host }{host}
 			}
 			serve := func(address string) (string, func()) {
 				ln, err := net.Listen("tcp", address)
@@ -76,7 +81,7 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 				sc, stop := context.WithCancel(ctx)
 				done := make(chan error, 1)
 				go func() {
-					done <- Serve(sc, ln, host, ServerConfig{Security: SecurityInsecureLocal, Token: []byte("fixture")})
+					done <- Serve(sc, ln, inner, ServerConfig{Security: SecurityInsecureLocal, Token: []byte("fixture")})
 				}()
 				return ln.Addr().String(), sync.OnceFunc(func() { stop(); <-done })
 			}
@@ -109,6 +114,12 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			if name == "frozen" {
+				status.Fence.FenceRevision++
+				if _, err := env.Control(ctx, execenv.ControlRequest{Fence: status.Fence, State: execenv.ControlFrozen}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			stop()
 			for _, transport := range client.transports {
 				transport.CloseIdleConnections()
@@ -118,13 +129,48 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 			}
 			_, stopNext := serve(addr)
 			defer stopNext()
+			if name == "no-lookup" {
+				if err := env.Revoke(ctx); !errors.Is(err, execenv.ErrUnavailable) {
+					t.Fatalf("unresolved scoped revoke: %v, want ErrUnavailable", err)
+				}
+				if got, err := local.Process(ctx, "live"); err != nil || !got.Running {
+					t.Fatalf("original process after failed revoke: %+v %v", got, err)
+				}
+				// Re-establish the authoritative handle on the new server.
+				again, err := client.Ensure(ctx, spec)
+				if err != nil || again.Epoch() != env.Epoch() {
+					t.Fatalf("re-ensure after restart: %v", err)
+				}
+			}
+			if name == "frozen" {
+				execenvtest.CheckClosedGate(t, env, status.Fence, execenv.ErrFrozen)
+				status.Fence.FenceRevision++
+				if _, err := env.Control(ctx, execenv.ControlRequest{Fence: status.Fence, State: execenv.ControlRunning}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			got, err := env.Process(ctx, "live")
 			if lost {
+				execenvtest.CheckClosedGate(t, env, status.Fence, execenv.ErrLost)
 				if !errors.Is(err, execenv.ErrLost) {
 					t.Fatalf("recovered process read = %v, want ErrLost", err)
 				}
 			} else if err != nil || !got.Running {
 				t.Fatalf("recovered process not running: %+v, %v", got, err)
+			}
+			if name == "fenced" {
+				status.Fence.FenceRevision++
+				req := execenv.ControlRequest{Fence: status.Fence, State: execenv.ControlRevoked}
+				for range 2 {
+					r, err := env.Control(ctx, req)
+					if err != nil || !r.Confirmed {
+						t.Fatalf("fenced revoke: %+v %v", r, err)
+					}
+					if got, err := env.ControlStatus(ctx); err != nil || got != r {
+						t.Fatalf("synchronous status: %+v %v", got, err)
+					}
+				}
+				execenvtest.CheckClosedGate(t, env, status.Fence, execenv.ErrRevoked)
 			}
 			if err := env.Revoke(ctx); err != nil {
 				t.Fatal(err)
@@ -152,5 +198,22 @@ func TestOriginalHandleRevokesAfterServerRestart(t *testing.T) {
 			}
 			_ = next.Revoke(ctx)
 		})
+	}
+}
+
+func TestTerminalReceiptRetentionIsBounded(t *testing.T) {
+	h := &server{}
+	for i := range maxReceipts + 2 {
+		f := execenv.ProjectionFence{ExecutionGrantID: execenv.ID(strconv.Itoa(i)), EnvironmentEpoch: "e", FenceRevision: 1}
+		h.publishLocked(execenv.ControlReceipt{State: execenv.ControlRevoked, Fence: f, Confirmed: true})
+	}
+	if len(h.receipts) != maxReceipts || len(h.receiptOrder) != maxReceipts {
+		t.Fatal("unbounded receipt history")
+	}
+	if _, ok := h.controlReceipt("1", "e"); ok {
+		t.Fatal("oldest entry retained")
+	}
+	if _, ok := h.controlReceipt("2", "e"); !ok {
+		t.Fatal("premature eviction")
 	}
 }

@@ -20,7 +20,7 @@ var networkSetup sync.Mutex
 // setupAllowlist creates a host tap and a per-grant filter so only the
 // operator dests are reachable from the guest. Fail closed if the
 // filter cannot be installed; never boot an open NIC.
-func setupAllowlist(id execenv.ID, dests []string) (*netAttach, error) {
+func setupAllowlist(att netAttach, dests []string) (*netAttach, error) {
 	allow, err := parseAllow(dests)
 	if err != nil {
 		return nil, err
@@ -30,13 +30,13 @@ func setupAllowlist(id execenv.ID, dests []string) (*netAttach, error) {
 	}
 	networkSetup.Lock()
 	defer networkSetup.Unlock()
-	att := planAttach(id, allow)
+	att.Allow = allow
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return nil, err
 	}
 	if addressInUse(att, addrs) {
-		return nil, fmt.Errorf("%w: grant link subnet already in use", execenv.ErrNetwork)
+		return nil, subnetTaken
 	}
 	if err := runIP("tuntap", "add", "dev", att.Dev, "mode", "tap"); err != nil {
 		return nil, err

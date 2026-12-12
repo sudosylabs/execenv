@@ -135,6 +135,9 @@ func New(cfg Config) (*Agent, error) {
 		log:      processes.New(),
 		procs:    make(map[string]*guestProc),
 	}
+	if group != nil {
+		s.setClock = workload.SetGuestTime
+	}
 	a.s = s
 	contentDir := cfg.Content
 	if contentDir == "" {
@@ -187,6 +190,7 @@ func New(cfg Config) (*Agent, error) {
 	}
 	s.files = fs
 	if s.journal != nil {
+		s.journal.ShareFiles(fs)
 		a.closers = append(a.closers, func() { s.journal.Close() })
 	}
 	// Processes stop before anything they write to closes.
@@ -249,12 +253,7 @@ func Serve(ctx context.Context, conn net.Conn, cfg Config) error {
 func (s *server) serveLink(ctx context.Context, conn net.Conn, handler guestv1connect.AgentServiceHandler) {
 	link := watch(conn)
 	mux := http.NewServeMux()
-	mux.Handle(guestv1connect.NewAgentServiceHandler(handler, connect.WithConditionalHandlerOptions(func(spec connect.Spec) []connect.HandlerOption {
-		if spec.Procedure == guestv1connect.AgentServiceDialPortProcedure {
-			return []connect.HandlerOption{connect.WithReadMaxBytes(wire.MaxPortMessage)}
-		}
-		return nil
-	})))
+	mux.Handle(guestv1connect.NewAgentServiceHandler(handler, wire.Limits()))
 	// Output has one reader per process. Finish the old link's readers
 	// before a replacement link can attach at its saved offsets.
 	var output sync.RWMutex
@@ -296,6 +295,7 @@ type server struct {
 	scratch     string
 	workload    *workload.Group
 	workloadErr error
+	setClock    func(time.Time) error
 	journal     *journal.Journal
 	files       *files.FS
 	// processes is whether the process log source is recording; log keeps
@@ -339,12 +339,23 @@ func (s *server) Freeze(context.Context, *connect.Request[guestv1.FreezeRequest]
 	return connect.NewResponse(&guestv1.FreezeResponse{}), nil
 }
 
-func (s *server) Thaw(context.Context, *connect.Request[guestv1.ThawRequest]) (*connect.Response[guestv1.ThawResponse], error) {
+func (s *server) Thaw(_ context.Context, req *connect.Request[guestv1.ThawRequest]) (*connect.Response[guestv1.ThawResponse], error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.workload != nil {
 		if err := s.workload.Check(); err != nil {
 			return nil, wire.Error(err)
+		}
+	}
+	// A restored guest can resume at the saved clock position. Set wall
+	// time before any new process reports its start to a future adopter.
+	if s.frozen && s.setClock != nil {
+		now := req.Msg.GetHostTime()
+		if !now.IsValid() {
+			return nil, wire.Error(execenv.ErrInvalid)
+		}
+		if err := s.setClock(now.AsTime()); err != nil {
+			return nil, wire.Error(execenv.ErrUnavailable)
 		}
 	}
 	s.frozen = false
@@ -353,9 +364,15 @@ func (s *server) Thaw(context.Context, *connect.Request[guestv1.ThawRequest]) (*
 
 // ObserveProcesses pages the process log the guest retains.
 func (s *server) ObserveProcesses(_ context.Context, req *connect.Request[execenvv1.ObserveProcessesRequest]) (*connect.Response[execenvv1.ProcessPage], error) {
+	// A terminal recorder failure must not look like a quiet workload.
+	// Sample before paging so every retained event can still be drained.
+	recording := s.processes.Load()
 	page, err := s.log.Page(req.Msg.GetAfter(), int(req.Msg.GetLimit()))
 	if err != nil {
 		return nil, wire.Error(err)
+	}
+	if !recording && len(page.Events) == 0 {
+		return nil, wire.Error(execenv.ErrUnavailable)
 	}
 	return connect.NewResponse(wire.ProcessPageTo(page)), nil
 }
@@ -377,7 +394,7 @@ func (s *server) journalGuard() error {
 
 func (s *server) UploadContent(_ context.Context, stream *connect.ClientStream[execenvv1.UploadContentRequest]) (*connect.Response[execenvv1.ContentReference], error) {
 	if !stream.Receive() || stream.Msg().GetFence() == nil {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	fence := wire.FenceFrom(stream.Msg().GetFence())
 	if execenv.ValidateProjectionFence(fence) != nil {
@@ -398,6 +415,7 @@ func (s *server) UploadContent(_ context.Context, stream *connect.ClientStream[e
 	if err != nil {
 		return nil, wire.Error(err)
 	}
+	defer s.journal.Release(blob)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.journalGuard(); err != nil {

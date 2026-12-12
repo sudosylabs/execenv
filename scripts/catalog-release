@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
-from shutil import copyfile
+from shutil import copyfile, disk_usage
 import sys
 import tempfile
 
@@ -37,6 +37,19 @@ def write_atomic(path, data):
 def check_asset(path, limit):
     if path.stat().st_size >= limit:
         raise ValueError(f"{path.name} reaches the {limit}-byte asset limit")
+
+
+def check_space(out, disks, limit):
+    # Check all copies and multipart outputs together, before writing any.
+    required = 0
+    for path in disks:
+        size = path.stat().st_size
+        if size >= limit or path.resolve() != (out / path.name).resolve():
+            required += size
+    free = disk_usage(out).free
+    if free < required:
+        raise ValueError(f"insufficient free disk space for release assets: "
+                         f"need {required} bytes, have {free}. Choose a larger Linux runner.")
 
 
 def image_entry(out, image, kernel, rootfs, limit):
@@ -75,7 +88,7 @@ def image_entry(out, image, kernel, rootfs, limit):
                     target.write(data)
                     left -= len(data)
             parts.append({"name": name, "size": count, "sha256": sha.hexdigest()})
-            print(f"{name}: {count} bytes", file=sys.stderr)
+            print(f"{image}: part {len(parts)} ({count} bytes)", file=sys.stderr)
             remaining -= count
     if digest(kernel, *(out / part["name"] for part in parts)) != canonical:
         raise ValueError(f"{rootfs.name} changed while assembling")
@@ -84,6 +97,15 @@ def image_entry(out, image, kernel, rootfs, limit):
 
 
 def publish_index(out, doc, sums):
+    # Distribution evidence is covered by the same authenticated manifest.
+    for pattern in ("*.spdx.json", "*.provenance.json", "*.notices.tar.gz",
+                    "*.review.json", "*.acceptance.json", "kernel.config", "LICENSE", "NOTICE"):
+        for path in sorted(out.glob(pattern)):
+            check_asset(path, ASSET_LIMIT)
+            sha = digest(path)
+            if path.name in sums and sums[path.name] != sha:
+                raise ValueError("published evidence would change")
+            sums[path.name] = sha
     raw = (json.dumps(doc, indent=2) + "\n").encode()
     sums["index.json"] = hashlib.sha256(raw).hexdigest()
     write_atomic(out / "SHA256SUMS", "".join(f"{sha}  {name}\n" for name, sha in sums.items()).encode())
@@ -98,7 +120,9 @@ def assemble(out, limit):
             check_asset(path, limit)
             sums[path.name] = digest(path)
     doc = {"kernel": kernel.name, "images": []}
-    for path in sorted(out.glob("rootfs-*.ext4")):
+    disks = sorted(out.glob("rootfs-*.ext4"))
+    check_space(out, disks, limit)
+    for path in disks:
         image = path.name.removeprefix("rootfs-").removesuffix(".ext4")
         entry, checksums = image_entry(out, image, kernel, path, limit)
         doc["images"].append(entry)
@@ -120,10 +144,11 @@ def pin(out, image, kernel, rootfs, limit):
         if existing["hash"] != digest(kernel, rootfs):
             raise ValueError(f"id {image} hash would change; refusing")
         return
+    check_space(out, [rootfs], limit)
     entry, checksums = image_entry(out, image, kernel, rootfs, limit)
     for name, sha in checksums.items():
         if name in sums and sums[name] != sha:
-            raise ValueError(f"checksum for {name} would change; refusing")
+            raise ValueError("published checksum would change; refusing")
     doc["images"].append(entry)
     sums.update(checksums)
     publish_index(out, doc, sums)
@@ -152,4 +177,4 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError) as err:
-        sys.exit(str(err))
+        sys.exit(re.sub(r"[0-9a-fA-F]{64}", "[redacted]", str(err)))

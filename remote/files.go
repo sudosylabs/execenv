@@ -11,9 +11,6 @@ import (
 	"github.com/sudosylabs/execenv/internal/wire"
 )
 
-// FeatureFiles is a host that serves the plain file API.
-const FeatureFiles = "files"
-
 // Host side.
 
 func (h *server) Stat(ctx context.Context, req *connect.Request[execenvv1.StatRequest]) (*connect.Response[execenvv1.FileInfo], error) {
@@ -68,7 +65,7 @@ func (h *server) Export(ctx context.Context, req *connect.Request[execenvv1.Expo
 
 func (h *server) WriteFile(ctx context.Context, stream *connect.ClientStream[execenvv1.WriteFileRequest]) (*connect.Response[execenvv1.FileInfo], error) {
 	if !stream.Receive() || stream.Msg().GetHeader() == nil {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	header := stream.Msg().GetHeader()
 	env, fence, err := h.fenced(header.GetFence())
@@ -97,7 +94,7 @@ func (h *server) GetTransfer(ctx context.Context, req *connect.Request[execenvv1
 
 func (h *server) Import(ctx context.Context, stream *connect.ClientStream[execenvv1.ImportRequest]) (*connect.Response[execenvv1.ImportResponse], error) {
 	if !stream.Receive() || stream.Msg().GetHeader() == nil {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	header := stream.Msg().GetHeader()
 	env, fence, err := h.fenced(header.GetFence())
@@ -195,6 +192,9 @@ func (e *remoteEnv) Export(ctx context.Context, paths []string, codec string) (i
 }
 
 func (e *remoteEnv) WriteFile(ctx context.Context, fence execenv.ProjectionFence, path string, body io.Reader, opts execenv.WriteOptions) (execenv.FileInfo, error) {
+	if body == nil {
+		return execenv.FileInfo{}, execenv.ErrInvalid
+	}
 	if err := e.guard(fence); err != nil {
 		return execenv.FileInfo{}, err
 	}
@@ -241,6 +241,9 @@ func (e *remoteEnv) TransferOffset(ctx context.Context, transferID string) (int6
 }
 
 func (e *remoteEnv) Import(ctx context.Context, fence execenv.ProjectionFence, dir string, archive io.Reader) error {
+	if archive == nil {
+		return execenv.ErrInvalid
+	}
 	if err := e.guard(fence); err != nil {
 		return err
 	}

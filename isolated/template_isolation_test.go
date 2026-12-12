@@ -3,6 +3,8 @@
 package isolated
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,41 +54,75 @@ func liveShapedHost(t *testing.T, slots int) *Host {
 	}
 }
 
-// liveOutput types command into a fresh shell and returns what it printed.
-func liveOutput(t *testing.T, env execenv.Env, fence execenv.ProjectionFence, command string) string {
+// liveProbe reads binary standard output without terminal echo or prompts.
+func liveProbe(t *testing.T, env execenv.Env, fence execenv.ProjectionFence, tag string, argv ...string) []byte {
 	t.Helper()
-	sh := execenvtest.StartShell(t, env, fence, "sh")
-	if err := sh.Type(command + "; echo end\"\"-of-output"); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if _, err := env.Start(ctx, fence, execenv.ProcessSpec{Tag: tag, Argv: argv}); err != nil {
 		t.Fatal(err)
 	}
-	sh.Expect("end-of-output")
-	return sh.Seen()
+	stream, err := env.AttachProcess(ctx, tag, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	var out []byte
+	for {
+		ev, err := stream.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch ev.Kind {
+		case execenv.OutputData:
+			if ev.Stream != execenv.StreamStdout || len(out)+len(ev.Data) > 1<<20 {
+				t.Fatal("unexpected probe output")
+			}
+			out = append(out, ev.Data...)
+		case execenv.OutputExit:
+			if ev.Exit != (execenv.ExitStatus{}) {
+				t.Fatal("guest probe failed")
+			}
+			return out
+		default:
+			t.Fatal("incomplete guest probe")
+		}
+	}
 }
 
-// Two grants restored from one template are each their own: their random
-// generators, machine ids and workspaces differ, and each has its epoch.
+// Two grants restored from one template must have independent random
+// sources, machine IDs, epochs and workspaces.
 func TestLiveTemplateGrantsAreIndependent(t *testing.T) {
 	host := liveShapedHost(t, 2)
-	probe := "cat /proc/sys/kernel/random/uuid; cat /etc/machine-id; echo $RANDOM; ls /workspace"
-	var seen []string
+	const command = "cat /proc/sys/kernel/random/uuid && cat /etc/machine-id && head -c 32 /dev/urandom"
+	var seen []guestIdentity
+	var envs []execenv.Env
 	for _, id := range []execenv.ID{"tpl-a", "tpl-b"} {
-		started := time.Now()
 		env, err := host.Ensure(t.Context(), execenv.Spec{ID: id, Image: "default"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("%s started in %v", id, time.Since(started))
 		fence := runningFence(t, env)
-		if _, err := env.WriteFile(t.Context(), fence, string(id)+".txt", strings.NewReader("mine"), execenv.WriteOptions{}); err != nil {
+		identity, err := parseIdentity(liveProbe(t, env, fence, "identity", "sh", "-c", command), fence)
+		if err != nil {
 			t.Fatal(err)
 		}
-		seen = append(seen, liveOutput(t, env, fence, probe))
+		seen = append(seen, identity)
+		envs = append(envs, env)
+		if _, err := env.WriteFile(t.Context(), fence, string(id)+".txt", strings.NewReader("mine"), execenv.WriteOptions{ExpectedSHA256: execenv.ExpectAbsent}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if seen[0] == seen[1] {
-		t.Fatal("two grants from one template are the same machine")
+	if err := independent(seen[0], seen[1]); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(seen[0], "tpl-b.txt") || strings.Contains(seen[1], "tpl-a.txt") {
-		t.Fatal("grants from one template share a workspace")
+	for i, env := range envs {
+		if got, err := env.Stat(t.Context(), string(env.ID())+".txt", false); err != nil || got.Size != 4 {
+			t.Fatal("own workspace file missing")
+		}
+		if _, err := env.Stat(t.Context(), string(envs[1-i].ID())+".txt", false); !errors.Is(err, execenv.ErrNotFound) {
+			t.Fatal("peer workspace visible")
+		}
 	}
 }
 

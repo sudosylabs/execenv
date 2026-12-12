@@ -1,4 +1,4 @@
-// Package processes retains one epoch's process log on the host until its
+// Package processes retains one epoch's process log until its
 // caller acknowledges it, and bounds the command lines guests report.
 package processes
 

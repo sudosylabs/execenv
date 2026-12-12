@@ -39,19 +39,21 @@ func (e *environment) suspend(ctx context.Context, done execenv.ControlReceipt) 
 	e.mu.Lock()
 	inst, client := e.inst, e.client
 	s, ok := inst.(saver)
-	var deadlines map[string]procs.Deadlines
-	if ok {
-		// Save can break the link. Preserve any pending deadline before
-		// the old backend has a chance to report that it ended.
-		deadlines = e.procs.SuspendDeadlines()
-		// Saving breaks the guest link: it is detached first, so that is
-		// not taken for a loss.
-		e.client = nil
-	}
 	e.mu.Unlock()
 	if !ok {
 		return nil
 	}
+	release, err := e.host.snapshots.stage(e.spec.Resources.MemoryBytes, false)
+	if err != nil {
+		return err
+	}
+	defer release()
+	e.mu.Lock()
+	// Save can break the link. Retain the current backend until storage
+	// admission succeeds, so a refused save need not redial the guest.
+	deadlines := e.procs.SuspendDeadlines()
+	e.client = nil
+	e.mu.Unlock()
 	if err := s.Save(ctx, e.suspendDir()); err != nil {
 		e.mu.Lock()
 		e.client = client
@@ -113,7 +115,7 @@ func (e *environment) stopSuspendedMachine(ctx context.Context, inst instance) e
 // resume restores a suspended grant's machine where it stopped. Until the
 // grant's CPU and memory fit again it stays suspended, and the caller's
 // thaw fails with ErrCapacity.
-func (e *environment) resume(ctx context.Context) error {
+func (e *environment) resume(ctx context.Context, fence execenv.ProjectionFence) error {
 	h := e.host
 	e.mu.Lock()
 	previous := e.inst
@@ -138,13 +140,26 @@ func (e *environment) resume(ctx context.Context) error {
 	var att *netAttach
 	if e.spec.Network == execenv.NetworkAllowlist {
 		var err error
-		att, err = h.attach.Setup(e.id, append([]string(nil), h.cfg.Allow...))
+		att, err = h.setupNetwork(e.id, append([]string(nil), h.cfg.Allow...))
 		e.mu.Lock()
 		e.attach = att
 		e.mu.Unlock()
 		if err != nil {
 			return fail(err)
 		}
+	}
+	// Failures before this checkpoint (including failed capacity admission)
+	// leave the pair reusable. Thereafter an interrupted launch is terminal.
+	advanced := false
+	checkpoint := func(m machine) error {
+		state := e.snapshotState(execenv.ControlReceipt{Fence: fence, State: execenv.ControlRunning})
+		state.Restoring = true
+		state.Machine = m
+		if err := e.writeState(state); err != nil {
+			return err
+		}
+		advanced = true
+		return nil
 	}
 	inst, err := h.launch.Start(ctx, startRequest{
 		ID:        e.id,
@@ -156,9 +171,18 @@ func (e *environment) resume(ctx context.Context) error {
 		Limits:    e.spec.Limits,
 		Attach:    att,
 		Epoch:     e.control.Epoch(),
-		Restore:   &restoreFrom{Dir: e.suspendDir(), Own: true},
+		Restore:   &restoreFrom{Dir: e.suspendDir(), Own: true, beforeResume: checkpoint},
 	})
 	if err != nil {
+		if advanced {
+			e.mu.Lock()
+			e.restoreFailed = true
+			e.suspended = false
+			e.inst = inst
+			e.mu.Unlock()
+			go h.lose(e, nil)
+			return errors.Join(err, execenv.ErrLost)
+		}
 		if inst != nil {
 			e.mu.Lock()
 			e.inst = inst
@@ -182,17 +206,18 @@ func (e *environment) resume(ctx context.Context) error {
 	e.mu.Unlock()
 	go e.watchLink(client)
 	// The saved guest was quiesced before it was saved.
+	if err := client.Advance(ctx, fence); err != nil {
+		return e.recontainThaw(inst, err)
+	}
 	if err := client.Reopen(ctx); err != nil {
 		return e.recontainThaw(inst, err)
 	}
 	if err := e.adoptProcesses(ctx, client); err != nil {
 		return e.recontainThaw(inst, err)
 	}
-	e.manager().Thaw()
 	e.mu.Lock()
-	e.adoptPending, e.frozen = false, false
+	e.adoptPending = false
 	e.discardSnapshot = true
 	e.mu.Unlock()
-	e.timer.ArmIdle(e.spec.IdleTimeout)
 	return nil
 }

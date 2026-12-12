@@ -40,7 +40,7 @@ var sentinels = []struct {
 	{execenv.ErrMissingContent, "missing_content", connect.CodeFailedPrecondition},
 }
 
-// wireError turns a host error into a Connect error. Its message is the
+// Error turns a host error into a Connect error. Its message is the
 // sentinel's own text: host errors never carry file bodies, PTY bytes or
 // tokens, and nothing else of the inner error crosses the wire.
 func Error(err error) error {
@@ -48,10 +48,10 @@ func Error(err error) error {
 		return nil
 	}
 	if errors.Is(err, context.Canceled) {
-		return connect.NewError(connect.CodeCanceled, err)
+		return connect.NewError(connect.CodeCanceled, context.Canceled)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return connect.NewError(connect.CodeDeadlineExceeded, err)
+		return connect.NewError(connect.CodeDeadlineExceeded, context.DeadlineExceeded)
 	}
 	for _, s := range sentinels {
 		if errors.Is(err, s.err) {
@@ -98,8 +98,11 @@ func HostError(op string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return execenv.Error(op, err)
+	if errors.Is(err, context.Canceled) {
+		return execenv.Error(op, context.Canceled)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return execenv.Error(op, context.DeadlineExceeded)
 	}
 	var cerr *connect.Error
 	if !errors.As(err, &cerr) {
@@ -124,6 +127,13 @@ func HostError(op string, err error) error {
 		}
 	}
 	switch cerr.Code() {
+	case connect.CodeResourceExhausted:
+		// Oversized port frames are protocol faults on an established
+		// connection, including invalid opening acknowledgements.
+		if op == "connect_port" || op == "dial_port" {
+			return execenv.Error(op, execenv.ErrConnection)
+		}
+		return execenv.Error(op, execenv.ErrTooLarge)
 	case connect.CodeCanceled:
 		return execenv.Error(op, context.Canceled)
 	case connect.CodeDeadlineExceeded:

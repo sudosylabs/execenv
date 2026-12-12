@@ -100,9 +100,8 @@ func (a *netAttach) close() error {
 	return nil
 }
 
-func planAttach(id execenv.ID, allow []net.IPNet) netAttach {
+func planSubnet(id execenv.ID, octet uint8, allow []net.IPNet) netAttach {
 	sum := guestCID(id)
-	octet := byte(sum%200 + 20)
 	return netAttach{
 		Dev:     fmt.Sprintf("e%08x", sum),
 		MAC:     fmt.Sprintf("06:00:ac:10:%02x:02", octet),
@@ -114,7 +113,7 @@ func planAttach(id execenv.ID, allow []net.IPNet) netAttach {
 }
 
 // Stale network state left by a crashed daemon is recognised only by the
-// exact names and rules planAttach and guardAttach produce, so cleanup never
+// exact names and rules planSubnet and guardAttach produce, so cleanup never
 // touches an interface, chain or NAT rule it did not create.
 var (
 	grantDevPattern   = regexp.MustCompile(`^e[0-9a-f]{8}$`)
@@ -131,7 +130,7 @@ func filterChain(dev string) string {
 	return name
 }
 
-// staleGrantDev reports whether an interface name is one planAttach makes.
+// staleGrantDev reports whether an interface name is one planSubnet makes.
 func staleGrantDev(name string) bool { return grantDevPattern.MatchString(name) }
 
 // staleGrantChain extracts the grant device of a filter chain declared in
@@ -146,7 +145,7 @@ func staleGrantChain(line string) (string, bool) {
 
 // staleGrantNAT turns one `iptables -t nat -S POSTROUTING` line for a grant
 // link into the arguments that delete it. Grant links use 169.254.N.0/30
-// with N in planAttach's 20..219 range.
+// with N in planSubnet's 20..219 range.
 func staleGrantNAT(line string) ([]string, bool) {
 	line = strings.TrimSpace(line)
 	m := grantNATPattern.FindStringSubmatch(line)
@@ -154,7 +153,7 @@ func staleGrantNAT(line string) ([]string, bool) {
 		return nil, false
 	}
 	octet, err := strconv.Atoi(m[1])
-	if err != nil || octet < 20 || octet > 219 {
+	if err != nil || octet < firstSubnet || octet >= firstSubnet+subnetCount {
 		return nil, false
 	}
 	args := strings.Fields(line)

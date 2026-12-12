@@ -58,8 +58,7 @@ type Client struct {
 }
 
 // New connects to cfg.Address and says hello. It occupies no grant. It
-// fails with ErrFeature when the host does not offer what this client
-// needs, and with ErrUnavailable when the host refuses its credentials.
+// fails with ErrFeature on a protocol mismatch, and with ErrUnavailable when the host refuses its credentials.
 func New(cfg Config) (*Client, error) {
 	if err := validateClient(cfg); err != nil {
 		return nil, err
@@ -83,14 +82,14 @@ func New(cfg Config) (*Client, error) {
 		bulkHost:   execenvv1connect.NewHostServiceClient(bulk, base),
 		files:      execenvv1connect.NewFileServiceClient(interactive, base),
 		bulkFiles:  execenvv1connect.NewFileServiceClient(bulk, base),
-		ports:      execenvv1connect.NewPortServiceClient(bulk, base, connect.WithReadMaxBytes(wire.MaxPortMessage)),
+		ports:      execenvv1connect.NewPortServiceClient(bulk, base),
 		portList:   execenvv1connect.NewPortServiceClient(interactive, base),
 		procs:      execenvv1connect.NewProcessServiceClient(interactive, base),
 		process:    execenvv1connect.NewProcessLogServiceClient(interactive, base),
 	}
 	hctx, hcancel := context.WithTimeout(ctx, timeoutOrDefault(cfg.Timeout))
 	defer hcancel()
-	hello, err := c.host.Hello(hctx, connect.NewRequest(&execenvv1.HelloRequest{RequiredFeatures: features}))
+	hello, err := c.host.Hello(hctx, connect.NewRequest(&execenvv1.HelloRequest{Protocol: protocol}))
 	if err != nil {
 		_ = c.Close()
 		return nil, wire.HostError("dial", err)
@@ -186,6 +185,9 @@ func (c *Client) Ready(ctx context.Context) (execenv.Report, error) {
 	resp, err := c.host.GetReport(ctx, connect.NewRequest(&execenvv1.GetReportRequest{}))
 	if err != nil {
 		return execenv.Report{}, wire.HostError("ready", err)
+	}
+	if resp.Msg.GetOperations() == nil {
+		return execenv.Report{}, execenv.Error("ready", execenv.ErrUnavailable)
 	}
 	return wire.ReportFrom(resp.Msg), nil
 }

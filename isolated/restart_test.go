@@ -129,6 +129,33 @@ func TestRestartAdoptsARunningGrant(t *testing.T) {
 	}
 }
 
+func TestRestartRetiresUnrecognizedFreeze(t *testing.T) {
+	h := testHost(t, func() error { return nil }, &recordingLauncher{})
+	spec := execenv.Spec{ID: "paused", Image: "default"}
+	env, err := h.Ensure(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence := runningFence(t, env)
+	fence.FenceRevision++
+	if _, err := env.Control(t.Context(), execenv.ControlRequest{Fence: fence, State: execenv.ControlFrozen}); err != nil {
+		t.Fatal(err)
+	}
+	states, _, err := loadStates(h.cfg.WorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := states[spec.ID]
+	s.Paused = false
+	if err := saveState(h.cfg.WorkDir, s); err != nil {
+		t.Fatal(err)
+	}
+	next := restart(t, h)
+	if _, err := next.Ensure(t.Context(), spec); !errors.Is(err, execenv.ErrLost) {
+		t.Fatalf("unrecognized freeze: %v", err)
+	}
+}
+
 // A grant frozen when its host went away stays frozen, and thaws under its
 // next fence with its processes.
 func TestRestartAdoptsAFrozenGrant(t *testing.T) {
@@ -161,6 +188,7 @@ func TestRestartAdoptsAFrozenGrant(t *testing.T) {
 	if receipt, err := again.ControlStatus(t.Context()); err != nil || receipt.State != execenv.ControlFrozen || receipt.Fence != frozen {
 		t.Fatalf("ControlStatus() = %+v, %v", receipt, err)
 	}
+	execenvtest.CheckClosedGate(t, again, frozen, execenv.ErrFrozen)
 	if _, err := again.WriteInput(t.Context(), frozen, "sh", 0, []byte("x")); !errors.Is(err, execenv.ErrFrozen) {
 		t.Fatalf("WriteInput() while frozen = %v, want ErrFrozen", err)
 	}
@@ -514,4 +542,58 @@ func (s silentRecoveryInstance) Connect(ctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 	return a, nil
+}
+
+func TestRestartPreservesLossOfTerminalEpoch(t *testing.T) {
+	l := &recordingLauncher{}
+	h := testHost(t, func() error { return nil }, l)
+	spec := execenv.Spec{ID: "gone", Image: "default"}
+	v, err := h.Ensure(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := runningFence(t, v)
+	l.instance(spec.ID).die()
+	waitLost(t, v)
+	h = restart(t, h)
+	old, err := h.LookupEpoch(spec.ID, v.Epoch())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.ControlStatus(t.Context()); !errors.Is(err, execenv.ErrLost) {
+		t.Fatalf("status: %v", err)
+	}
+	execenvtest.CheckClosedGate(t, old, f, execenv.ErrLost)
+	if err := old.MakeDirectory(t.Context(), f, "after", false); !errors.Is(err, execenv.ErrLost) {
+		t.Fatalf("write: %v", err)
+	}
+	if _, err := h.Ensure(t.Context(), spec); !errors.Is(err, execenv.ErrLost) {
+		t.Fatalf("ensure: %v", err)
+	}
+}
+
+func TestRevokeAtEnsurePublication(t *testing.T) {
+	h := testHost(t, func() error { return nil }, &recordingLauncher{})
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	for range 8 {
+		done := make(chan error, 1)
+		go func() { _, err := h.Ensure(ctx, execenv.Spec{ID: "kept", Image: "default"}); done <- err }()
+		for {
+			grants, err := h.ListGrants(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(grants) > 0 && grants[0].State == execenv.GrantRunning {
+				break
+			}
+			time.Sleep(10 * time.Microsecond)
+		}
+		if err := h.Revoke(ctx, "kept"); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
 }

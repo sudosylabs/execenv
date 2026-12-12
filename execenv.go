@@ -90,6 +90,29 @@ type Report struct {
 	// Templates are the saved machines grants start from instead of
 	// booting: one per image and operator shape, once it is built.
 	Templates []TemplateStatus
+	// Operations contains aggregate counters for this host process.
+	Operations OperationalStats
+}
+
+// OperationalStats has no per-grant labels. Nanos fields are cumulative
+// elapsed nanoseconds. UnconfirmedGrants and PendingObservations are
+// gauges. The latter uses each held grant's latest observed cursors.
+type OperationalStats struct {
+	Transitions            uint64
+	UnconfirmedTransitions uint64
+	TransitionNanos        uint64
+	CleanupAttempts        uint64
+	CleanupRetries         uint64
+	CleanupFailures        uint64
+	CleanupNanos           uint64
+	CapacityRefusals       uint64
+	RefusedAdmissionNanos  uint64
+	RecorderReadFailures   uint64
+	RecorderReadNanos      uint64
+	ObservationScans       uint64
+	ObservationScanNanos   uint64
+	PendingObservations    uint64
+	UnconfirmedGrants      uint64
 }
 
 // TemplateStatus is one template: a machine of Shape booted from Image and
@@ -204,7 +227,8 @@ type Env interface {
 	// ObserveProcesses returns up to limit process log events after the
 	// given sequence. A position before the acknowledged prefix is
 	// ErrLagged; one beyond the events produced so far, or a limit outside
-	// 1..MaxProcessPage, is ErrInvalid.
+	// 1..MaxProcessPage, is ErrInvalid. After the recorder fails, reading
+	// at the end of the retained events returns ErrUnavailable.
 	ObserveProcesses(ctx context.Context, fence ProjectionFence, after uint64, limit int) (ProcessPage, error)
 	// AcknowledgeProcesses releases the retained events through a
 	// sequence. Acknowledging past the events produced is ErrInvalid; an
@@ -215,6 +239,11 @@ type Env interface {
 	Revoke(ctx context.Context) error
 	Files
 	Processes
+	// ReleaseProcess frees a completed process's history and screen. Supply
+	// Tag, PID and Started as returned by Start or Process. A missing tag
+	// succeeds. A replacement returns ErrConflict. Live, draining and
+	// attached processes return ErrBusy.
+	ReleaseProcess(ctx context.Context, fence ProjectionFence, process ProcessInfo) error
 	// ConnectPort opens a stream to the grant's loopback. The fence
 	// is checked when it opens. The context controls the stream's lifetime.
 	ConnectPort(ctx context.Context, fence ProjectionFence, port int) (PortConn, error)

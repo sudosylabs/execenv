@@ -86,7 +86,7 @@ func TestUpgradeRefusesChecksumMismatch(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	opts := testOpts(t, root)
-	if err := os.MkdirAll(opts.binDir(), 0o755); err != nil {
+	if err := Bootstrap(opts, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	good := linuxAMD64ELF("good")
@@ -111,7 +111,7 @@ func TestUpgradeRefusesWrongArch(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	opts := testOpts(t, root)
-	if err := os.MkdirAll(opts.binDir(), 0o755); err != nil {
+	if err := Bootstrap(opts, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	arm := linuxAMD64ELF("arm")
@@ -137,7 +137,7 @@ func TestUpgradeRefusesNonLinux(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	opts := testOpts(t, root)
-	if err := os.MkdirAll(opts.binDir(), 0o755); err != nil {
+	if err := Bootstrap(opts, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	macho := []byte{0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0}

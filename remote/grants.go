@@ -12,9 +12,6 @@ import (
 	"github.com/sudosylabs/execenv/internal/wire"
 )
 
-// FeatureGrants is a host that lists and follows its grants.
-const FeatureGrants = "grants"
-
 // Host side.
 
 func (h *server) ListGrants(ctx context.Context, _ *connect.Request[execenvv1.ListGrantsRequest]) (*connect.Response[execenvv1.ListGrantsResponse], error) {

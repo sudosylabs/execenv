@@ -31,7 +31,8 @@ type restoreFrom struct {
 	Start bool
 	// Own hands the files to the grant's jail identity: a suspended
 	// grant's are its own, a template's are shared and read only.
-	Own bool
+	Own          bool
+	beforeResume func(machine) error
 }
 
 // placeSaved links a saved machine's files into the jail root, where the
@@ -78,6 +79,11 @@ func (l *processLauncher) bring(ctx context.Context, req startRequest, p *proces
 		if err := p.UpdateLimits(ctx, req.Limits, req.Attach != nil); err != nil {
 			return err
 		}
+		if req.Restore.beforeResume != nil {
+			if err := req.Restore.beforeResume(p.Machine()); err != nil {
+				return err
+			}
+		}
 		if err := m.resumeMachine(ctx); err != nil {
 			return err
 		}
@@ -123,30 +129,20 @@ func untilDone(ctx context.Context, fn func() error) error {
 	}
 }
 
-// Save writes the running machine's state and memory into dir, mode 0600,
-// leaving the machine paused. The grant's agent link breaks with it.
-func (p *processInstance) Save(ctx context.Context, dir string) error {
-	// A signal-stopped monitor cannot answer its API.
-	m := newMonitor(p.api)
-	defer m.close()
-	recontain := func(cause error) error {
+// Save runs the monitor while its virtual CPUs remain paused. Reapply the
+// outer stop even on a failed or interrupted snapshot.
+func (p *processInstance) Save(ctx context.Context, dir string) (result error) {
+	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		// If PAUSE was accepted before an interrupted response, restore the
-		// API's running state before reapplying the original signal pause.
-		resumeErr := m.resumeMachine(cleanup)
-		return errors.Join(cause, resumeErr, p.Pause(cleanup))
+		result = errors.Join(result, p.signalMonitor(cleanup, true))
+	}()
+	if err := p.signalMonitor(ctx, false); err != nil {
+		return err
 	}
-	if err := p.Resume(ctx); err != nil {
-		return errors.Join(err, p.Pause(context.WithoutCancel(ctx)))
-	}
-	if err := m.pauseMachine(ctx); err != nil {
-		return recontain(err)
-	}
-	if err := p.savePair(ctx, m, dir, 0o600); err != nil {
-		return recontain(err)
-	}
-	return nil
+	m := newMonitor(p.api)
+	defer m.close()
+	return p.savePair(ctx, m, dir, 0o600)
 }
 
 // savePair publishes both files with one rename. The input pair may still
@@ -164,6 +160,11 @@ func (p *processInstance) savePair(ctx context.Context, m *monitor, dir string, 
 	name := filepath.Base(stage)
 	if err := m.save(ctx, filepath.Join(name, jailState), filepath.Join(name, jailMemory)); err != nil {
 		return err
+	}
+	if state, err := os.Stat(filepath.Join(stage, jailState)); err != nil {
+		return err
+	} else if state.Size() > snapshotOverhead {
+		return execenv.ErrCapacity
 	}
 	for _, name := range []string{jailState, jailMemory} {
 		dst := filepath.Join(stage, name)

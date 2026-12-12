@@ -128,3 +128,12 @@ func regularFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()
 }
+
+// VerifiedImages inspects the catalog without starting a host or recovering grants.
+func VerifiedImages(images []Image) []execenv.Image {
+	records := make([]*imageRecord, 0, len(images))
+	for _, img := range images {
+		records = append(records, newImageRecord(img))
+	}
+	return verifiedIDs(records)
+}

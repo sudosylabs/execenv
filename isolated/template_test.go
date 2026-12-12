@@ -76,7 +76,7 @@ type checkingAttacher struct {
 	releases int
 }
 
-func (a *checkingAttacher) Setup(execenv.ID, []string) (*netAttach, error) {
+func (a *checkingAttacher) Setup(netAttach, []string) (*netAttach, error) {
 	return &netAttach{cleanup: func() error {
 		if !*a.stopped {
 			return execenv.ErrBusy

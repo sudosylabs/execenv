@@ -14,6 +14,7 @@ import (
 )
 
 func runFiles(t *testing.T, factory Factory) {
+	runPublication(t, factory)
 
 	t.Run("a broken write resumes from what the host holds", func(t *testing.T) {
 		host := factory(t, Config{})

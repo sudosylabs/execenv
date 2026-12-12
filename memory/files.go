@@ -16,13 +16,7 @@ import (
 func (e *environment) live(op string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.lost {
-		return execenv.Error(op, execenv.ErrLost)
-	}
-	if e.revoked {
-		return execenv.Error(op, execenv.ErrRevoked)
-	}
-	return nil
+	return e.guard(op)
 }
 
 func (e *environment) change(ctx context.Context, fence execenv.ProjectionFence, fn func() error) error {
@@ -70,13 +64,12 @@ func (e *environment) Export(ctx context.Context, paths []string, codec string) 
 }
 
 func (e *environment) WriteFile(ctx context.Context, fence execenv.ProjectionFence, path string, body io.Reader, opts execenv.WriteOptions) (execenv.FileInfo, error) {
-	var info execenv.FileInfo
-	err := e.change(ctx, fence, func() error {
-		var err error
-		info, err = e.files.WriteFile(path, body, opts)
-		return err
+	if err := e.control.Run(ctx, fence, func() error { return nil }); err != nil {
+		return execenv.FileInfo{}, err
+	}
+	return e.files.WriteFileAtCommit(path, body, opts, func(effect func() error) error {
+		return e.change(ctx, fence, effect)
 	})
-	return info, err
 }
 
 func (e *environment) TransferOffset(ctx context.Context, transferID string) (int64, error) {
@@ -102,5 +95,10 @@ func (e *environment) Remove(ctx context.Context, fence execenv.ProjectionFence,
 }
 
 func (e *environment) Import(ctx context.Context, fence execenv.ProjectionFence, dir string, r io.Reader) error {
-	return e.change(ctx, fence, func() error { return e.files.Import(dir, r) })
+	if err := e.control.Run(ctx, fence, func() error { return nil }); err != nil {
+		return err
+	}
+	return e.files.ImportAtCommit(dir, r, func(effect func() error) error {
+		return e.change(ctx, fence, effect)
+	})
 }

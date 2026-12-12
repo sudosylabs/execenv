@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 )
 
@@ -81,7 +82,7 @@ func TestValidateSpec(t *testing.T) {
 
 func TestRequireIsolatedRejectsMemory(t *testing.T) {
 	t.Parallel()
-	host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ func TestOpErrorPreservesSentinel(t *testing.T) {
 
 func TestUnusableHost(t *testing.T) {
 	t.Parallel()
-	host, err := memory.New(memory.Config{
+	host, err := testhost.New(t, memory.Config{
 		Images:   []execenv.Image{"default"},
 		Unusable: true,
 	})

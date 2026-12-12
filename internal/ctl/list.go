@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+
 	"strings"
 
 	"github.com/sudosylabs/execenv/daemon"
@@ -51,11 +51,7 @@ func availableIDs(opts Options) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := fetchBytes(base + "/index.json")
-	if err != nil {
-		return nil, err
-	}
-	idx, err := parseIndex(raw)
+	idx, err := opts.fetchIndex(base, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +90,9 @@ func Remove(opts Options, id string, stdout io.Writer) error {
 		return wrap("remove", fmt.Errorf("lock host configuration: %w", err))
 	}
 	defer lock.Close()
+	if err := opts.requireIdle(); err != nil {
+		return err
+	}
 	doc, err := loadHost(opts.configPath())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -104,7 +103,7 @@ func Remove(opts Options, id string, stdout io.Writer) error {
 		}
 		return err
 	}
-	token := doc.Token
+
 	var kept []daemon.Image
 	var dropped *daemon.Image
 	for i := range doc.Images {
@@ -117,75 +116,19 @@ func Remove(opts Options, id string, stdout io.Writer) error {
 		kept = append(kept, img)
 	}
 	if dropped != nil {
-		finish, err := opts.guardRemoval(id)
-		if err != nil {
+		next := doc
+		next.Images = kept
+		if err := opts.publishCatalog(doc, next, id); err != nil {
 			return wrap("remove", err)
 		}
-		defer finish()
-		original := doc
-		doc.Images = kept
-		if err := daemon.Save(opts.configPath(), doc); err != nil {
-			return err
-		}
-		again, err := loadHost(opts.configPath())
-		if err != nil {
-			return err
-		}
-		if again.Token != token {
-			return wrap("remove", fmt.Errorf("host token changed"))
-		}
-		if err := opts.reloadUnit(); err != nil {
-			restoreErr := daemon.Save(opts.configPath(), original)
-			return wrap("remove", errors.Join(fmt.Errorf("restart after removing %s: %w", id, err), restoreErr))
-		}
-		for _, name := range []string{dropped.Rootfs, dropped.Kernel} {
-			if !imageFileInUse(kept, name) {
-				if err := removeFile(name); err != nil {
-					return err
-				}
-			}
-		}
+	}
+	if _, err := opts.reclaim(); err != nil {
+		return wrap("remove", err)
 	}
 	if stdout != nil {
 		fmt.Fprintf(stdout, "removed=%s\n", id)
 	}
 	return nil
-}
-
-// guardRemoval holds admission closed on a durable daemon while its
-// configuration is replaced. Existing grants keep using their own images.
-func (o Options) guardRemoval(id string) (func(), error) {
-	done := func() {}
-	reply, err := o.operate(daemon.OperatorStatus)
-	if !o.Force {
-		if verdict := restartVerdict(o.unitActive(), reply, err); verdict != nil {
-			return nil, verdict
-		}
-		if err != nil {
-			if _, offlineErr := o.checkUpgrade(false); offlineErr != nil {
-				return nil, offlineErr
-			}
-		}
-	}
-	if err != nil || !reply.Durable {
-		return done, nil
-	}
-	if imageInUse(reply, id) {
-		return nil, fmt.Errorf("%w: live grants were started from %s; revoke them first", errImageInUse, id)
-	}
-	if reply.State == daemon.DrainServing {
-		reply, err = o.operate(daemon.OperatorDrain)
-		done = func() { _, _ = o.operate(daemon.OperatorUndrain) }
-		if err != nil {
-			done()
-			return nil, err
-		}
-		if imageInUse(reply, id) {
-			done()
-			return nil, fmt.Errorf("%w: live grants were started from %s; revoke them first", errImageInUse, id)
-		}
-	}
-	return done, nil
 }
 
 func removeFile(path string) error {
@@ -196,19 +139,4 @@ func removeFile(path string) error {
 		return wrap("remove", err)
 	}
 	return nil
-}
-
-func imageFileInUse(images []daemon.Image, name string) bool {
-	info, err := os.Stat(name)
-	for _, img := range images {
-		for _, current := range []string{img.Kernel, img.Rootfs} {
-			if filepath.Clean(current) == filepath.Clean(name) {
-				return true
-			}
-			if candidate, statErr := os.Stat(current); err == nil && statErr == nil && os.SameFile(info, candidate) {
-				return true
-			}
-		}
-	}
-	return false
 }

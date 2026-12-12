@@ -9,6 +9,7 @@ import (
 	context "context"
 	errors "errors"
 	v1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
+	rpclimits "github.com/sudosylabs/execenv/internal/rpclimits"
 	http "net/http"
 	strings "strings"
 )
@@ -62,19 +63,19 @@ func NewControlServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 	baseURL = strings.TrimRight(baseURL, "/")
 	controlServiceMethods := v1.File_execenv_v1_control_proto.Services().ByName("ControlService").Methods()
 	return &controlServiceClient{
-		control: connect.NewClient[v1.ControlRequest, v1.ControlReceipt](
+		control: rpclimits.NewClient[v1.ControlRequest, v1.ControlReceipt](
 			httpClient,
 			baseURL+ControlServiceControlProcedure,
 			connect.WithSchema(controlServiceMethods.ByName("Control")),
 			connect.WithClientOptions(opts...),
 		),
-		controlStatus: connect.NewClient[v1.ControlStatusRequest, v1.ControlReceipt](
+		controlStatus: rpclimits.NewClient[v1.ControlStatusRequest, v1.ControlReceipt](
 			httpClient,
 			baseURL+ControlServiceControlStatusProcedure,
 			connect.WithSchema(controlServiceMethods.ByName("ControlStatus")),
 			connect.WithClientOptions(opts...),
 		),
-		updateLimits: connect.NewClient[v1.UpdateLimitsRequest, v1.UpdateLimitsResponse](
+		updateLimits: rpclimits.NewClient[v1.UpdateLimitsRequest, v1.UpdateLimitsResponse](
 			httpClient,
 			baseURL+ControlServiceUpdateLimitsProcedure,
 			connect.WithSchema(controlServiceMethods.ByName("UpdateLimits")),

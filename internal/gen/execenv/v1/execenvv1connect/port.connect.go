@@ -9,6 +9,7 @@ import (
 	context "context"
 	errors "errors"
 	v1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
+	rpclimits "github.com/sudosylabs/execenv/internal/rpclimits"
 	http "net/http"
 	strings "strings"
 )
@@ -56,13 +57,13 @@ func NewPortServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 	baseURL = strings.TrimRight(baseURL, "/")
 	portServiceMethods := v1.File_execenv_v1_port_proto.Services().ByName("PortService").Methods()
 	return &portServiceClient{
-		connectPort: connect.NewClient[v1.PortFrame, v1.PortFrame](
+		connectPort: rpclimits.NewClient[v1.PortFrame, v1.PortFrame](
 			httpClient,
 			baseURL+PortServiceConnectPortProcedure,
 			connect.WithSchema(portServiceMethods.ByName("ConnectPort")),
 			connect.WithClientOptions(opts...),
 		),
-		listPorts: connect.NewClient[v1.ListPortsRequest, v1.ListeningPortsResponse](
+		listPorts: rpclimits.NewClient[v1.ListPortsRequest, v1.ListeningPortsResponse](
 			httpClient,
 			baseURL+PortServiceListPortsProcedure,
 			connect.WithSchema(portServiceMethods.ByName("ListPorts")),

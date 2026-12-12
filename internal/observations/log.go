@@ -111,7 +111,7 @@ func (l *Log) Page(after uint64, limit int) (execenv.ObservationPage, error) {
 	return page, nil
 }
 
-// Content is the path and body a retained event names. An acknowledged or
+// Content is the stable identity and body a retained event names. An acknowledged or
 // unknown reference is ErrConflict.
 func (l *Log) Content(reference execenv.ContentReference) (string, content.Blob, error) {
 	if execenv.ValidateContentReference(reference) != nil {
@@ -123,7 +123,7 @@ func (l *Log) Content(reference execenv.ContentReference) (string, content.Blob,
 				// An overwrite replaced the body.
 				return "", content.Blob{}, execenv.ErrStale
 			}
-			return item.event.Path, item.blob, nil
+			return item.event.NodeIdentity, item.blob, nil
 		}
 	}
 	return "", content.Blob{}, execenv.ErrConflict

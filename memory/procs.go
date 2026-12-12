@@ -70,6 +70,8 @@ func (e *environment) startProcess(_ context.Context, spec execenv.ProcessSpec) 
 	return p, nil
 }
 
+func (p *shellProc) OutputBase() map[execenv.Stream]uint64 { return nil }
+
 func (p *shellProc) Streams() map[execenv.Stream]io.Reader {
 	if p.sh.terminal {
 		// The screen takes every byte the host's history does, in order.
@@ -118,22 +120,17 @@ func (p *shellProc) Signal(s execenv.Signal) error {
 	if !ok {
 		return execenv.ErrInvalid
 	}
-	p.sh.mu.Lock()
-	if !p.sh.exited && !p.sh.closed {
-		p.sh.signal = n
-	}
-	p.sh.mu.Unlock()
-	return p.sh.Close()
+	return p.sh.closeWithSignal(n)
 }
 
-func (p *shellProc) Wait() (execenv.ExitStatus, time.Time) {
+func (p *shellProc) Wait() (execenv.ExitStatus, time.Time, error) {
 	<-p.done
 	p.sh.mu.Lock()
 	defer p.sh.mu.Unlock()
 	if p.sh.signal != 0 {
-		return execenv.ExitStatus{Signal: p.sh.signal}, p.sh.ended
+		return execenv.ExitStatus{Signal: p.sh.signal}, p.sh.ended, nil
 	}
-	return execenv.ExitStatus{Code: p.sh.code}, p.sh.ended
+	return execenv.ExitStatus{Code: p.sh.code}, p.sh.ended, nil
 }
 
 func (p *shellProc) Started() time.Time { return p.sh.started }

@@ -12,9 +12,6 @@ import (
 	"github.com/sudosylabs/execenv/internal/wire"
 )
 
-// FeatureSeed is a host that keeps seeds.
-const FeatureSeed = "seed"
-
 func seedTo(s execenv.Seed) *execenvv1.Seed {
 	return &execenvv1.Seed{Digest: s.Digest, Bytes: s.Bytes, Entries: s.Entries}
 }
@@ -27,7 +24,7 @@ func seedFrom(s *execenvv1.Seed) execenv.Seed {
 
 func (h *server) PutSeed(ctx context.Context, stream *connect.ClientStream[execenvv1.PutSeedRequest]) (*connect.Response[execenvv1.Seed], error) {
 	if !stream.Receive() || stream.Msg().GetDigest() == "" {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	digest := stream.Msg().GetDigest()
 	body := &wire.ChunkReader{Next: func() ([]byte, bool, error) {
@@ -69,6 +66,18 @@ func (h *server) DeleteSeed(ctx context.Context, req *connect.Request[execenvv1.
 func (c *Client) PutSeed(ctx context.Context, digest string, archive io.Reader) (execenv.Seed, error) {
 	if execenv.ValidateSeedDigest(digest) != nil || archive == nil {
 		return execenv.Seed{}, execenv.Error("put_seed", execenv.ErrInvalid)
+	}
+	// Resolve a cache hit before touching even a non-rewindable reader.
+	// A concurrent deletion after this lookup is equivalent to deletion
+	// immediately after a successful PutSeed on the host.
+	held, err := c.Seeds(ctx)
+	if err != nil {
+		return execenv.Seed{}, err
+	}
+	for _, seed := range held {
+		if seed.Digest == digest {
+			return seed, nil
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

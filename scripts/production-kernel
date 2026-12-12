@@ -1,0 +1,16 @@
+#!/bin/sh
+# Production never accepts the dummy smoke-test kernel.
+set -eu
+: "${KERNEL_URL:?versioned kernel URL is required}"
+: "${KERNEL_CONFIG_URL:?matching configuration URL is required}"
+: "${KERNEL_PROVENANCE_JSON:?reviewed kernel provenance is required}"
+mkdir -p "$1"
+for name in vmlinux kernel.config; do
+	url=$KERNEL_URL
+	if [ "$name" = kernel.config ]; then url=$KERNEL_CONFIG_URL; fi
+	curl -fsSL --proto '=https' --proto-redir '=https' --max-time 300 "$url" -o "$1/$name" 2>/dev/null || {
+		echo "kernel evidence download failed" >&2
+		exit 1
+	}
+done
+scripts/release-evidence kernel "$1"

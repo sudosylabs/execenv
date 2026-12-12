@@ -123,8 +123,9 @@ func RunIgnore(t *testing.T, factory ObservedFactory) {
 		w.expect()
 		// A projected edit of the ignore file is not itself an observation.
 		w.project(rules, "*.tmp\n")
-		w.write("b.tmp", "x")
 		w.expect("create_file a.log")
+		w.write("b.tmp", "x")
+		w.expect()
 		// A guest edit of the ignore file.
 		w.write(rules, "*.log\n")
 		w.write("c.tmp", "x")

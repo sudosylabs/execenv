@@ -10,9 +10,8 @@ on:
         required: true
         type: string
       runner:
-        description: Runner label for baking and staging the large disk
-        required: false
-        default: ubuntu-latest
+        description: High-capacity Linux x86-64 runner label for the universal image
+        required: true
         type: string
 
 concurrency:
@@ -24,23 +23,51 @@ permissions:
 
 jobs:
   agent:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      published: ${{ steps.base.outputs.published }}
     steps:
-      - name: Guest Agent from the tagged Release
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Validate the tag and authenticate the original assets
+        id: base
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag }}
         run: |
-          gh release download "$TAG" --pattern execenv
-          chmod +x execenv
-      - uses: actions/upload-artifact@v4
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_REF" = "refs/tags/$TAG"
+          make check
+          scripts/fetch-release-inputs published
+          if jq -e '.images[] | select(.id == "default")' published/index.json >/dev/null; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cp published/execenv execenv
+          cp scripts/release-evidence release-evidence
+          CGO_ENABLED=0 go build -o catalog-acceptance scripts/testdata/acceptance/main.go
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.base.outputs.published != 'true'
         with:
           name: linux-binaries
-          path: execenv
+          path: |
+            execenv
+            catalog-acceptance
+            release-evidence
+            published/vmlinux
+            published/index.json
+            published/SHA256SUMS
 
   bake:
     needs: agent
+    if: needs.agent.outputs.published != 'true'
     uses: ./.github/workflows/bake.yml
     with:
       id: default
@@ -54,64 +81,67 @@ jobs:
 
   pin:
     needs: bake
+    environment: distribution-review
     runs-on: ${{ inputs.runner }}
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: accepted-default
+          path: pin
+      - name: Check storage for the universal disk and multipart output
+        run: scripts/release-evidence capacity pin --default
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: disk-default
           path: disk
-      - name: Pin default onto the tag
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-binaries
+          path: base
+      - name: Require matching image, kernel and distribution evidence
+        env:
+          RELEASE_REVIEW_JSON: ${{ vars.RELEASE_REVIEW_JSON }}
+        run: |
+          cp base/published/* pin/
+          cp base/execenv pin/
+          cmp -s disk/vmlinux-default pin/vmlinux
+          mv disk/rootfs-default.ext4 disk/default.{spdx.json,notices.tar.gz,provenance.json} pin/
+          scripts/release-evidence check pin --default
+          scripts/release-evidence review pin --default
+          scripts/pin-image --dir pin --id default --rootfs pin/rootfs-default.ext4 --kernel pin/vmlinux
+          awk '$2 ~ /^(rootfs-default[.]|default[.]|index[.]json$)/' pin/SHA256SUMS > default-checksums
+          (cd pin && sha256sum --status -c ../default-checksums)
+          scripts/release-evidence verify-assets pin --default
+      - name: Attest the additional assets
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: default-checksums
+          show-summary: false
+          create-storage-record: false
+      - name: Attest the complete replacement manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: pin/SHA256SUMS
+          show-summary: false
+          create-storage-record: false
+      - name: Publish new assets, retaining the previous authenticated pair
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag }}
         run: |
-          chmod +x scripts/pin-image
-          mkdir -p pin
-          gh release download "$TAG" --pattern vmlinux --dir pin
           for name in index.json SHA256SUMS; do
-            if ! gh release download "$TAG" --pattern "$name" --dir pin; then
-              gh release download "$TAG" --pattern "$name.before-default" --dir pin
-              cp "pin/$name.before-default" "pin/$name"
-            fi
+            cp "base/published/$name" "pin/$name.before-default"
+            sh scripts/upload-release-assets "$TAG" "pin/$name.before-default"
           done
-          bake_k=disk/vmlinux-default
-          tag_k=pin/vmlinux
-          test -f "$bake_k" && test -f "$tag_k"
-          if command -v sha256sum >/dev/null; then
-            test "$(sha256sum "$bake_k" | awk '{print $1}')" = "$(sha256sum "$tag_k" | awk '{print $1}')" \
-              || { echo "bake kernel does not match the tagged kernel" >&2; exit 1; }
-          else
-            test "$(shasum -a 256 "$bake_k" | awk '{print $1}')" = "$(shasum -a 256 "$tag_k" | awk '{print $1}')" \
-              || { echo "bake kernel does not match the tagged kernel" >&2; exit 1; }
-          fi
-          if jq -e '.images[] | select(.id == "default")' pin/index.json >/dev/null; then
-            # The index is published last, after all of its assets.
-            echo "default already published"
-            exit 0
-          fi
-          # GitHub replaces an asset by deleting it first. Keep immutable
-          # originals available if publication is interrupted mid-replace.
-          names=$(gh release view "$TAG" --json assets --jq '.assets[].name')
-          for name in index.json SHA256SUMS; do
-            if ! printf '%s\n' "$names" | grep -Fxq "$name.before-default"; then
-              cp "pin/$name" "pin/$name.before-default"
-              sh scripts/upload-release-assets "$TAG" "pin/$name.before-default"
+          while read -r sum name; do
+            if [ "$name" != index.json ]; then
+              sh scripts/upload-release-assets "$TAG" "pin/$name"
             fi
-          done
-          published=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.name == "rootfs-default.ext4") | .name')
-          rootfs=disk/rootfs-default.ext4
-          if [ -n "$published" ]; then
-            mkdir -p published
-            gh release download "$TAG" --pattern rootfs-default.ext4 --dir published
-            rootfs=published/rootfs-default.ext4
-          fi
-          scripts/pin-image --dir pin --id default --rootfs "$rootfs" --kernel pin/vmlinux
-          jq -r '.images[] | select(.id == "default") | .rootfs // .rootfs_parts[].name' pin/index.json > pin/assets
-          while IFS= read -r name; do
-            sh scripts/upload-release-assets "$TAG" "pin/$name"
-          done < pin/assets
+          done < default-checksums
           gh release upload "$TAG" pin/SHA256SUMS --clobber
           gh release upload "$TAG" pin/index.json --clobber

@@ -3,12 +3,14 @@
 package workload
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"github.com/sudosylabs/execenv"
@@ -106,6 +108,29 @@ func RunInit(args []string) error {
 			return execenv.ErrUnavailable
 		}
 	}
+}
+
+// SetGuestTime is for the contained helper launched by RunInit. A local
+// helper outside that guest must never change its machine's clock.
+func SetGuestTime(now time.Time) error {
+	if os.Getppid() != 1 || !time.Unix(0, now.UnixNano()).Equal(now) {
+		return execenv.ErrUnavailable
+	}
+	init, err := os.Stat("/proc/1/exe")
+	if err != nil {
+		return err
+	}
+	self, err := os.Stat("/proc/self/exe")
+	if err != nil || !os.SameFile(init, self) {
+		return execenv.ErrUnavailable
+	}
+	cmd, err := os.ReadFile("/proc/1/cmdline")
+	args := bytes.SplitN(cmd, []byte{0}, 3)
+	if err != nil || len(args) < 2 || string(args[1]) != "guest-init" {
+		return execenv.ErrUnavailable
+	}
+	ts := unix.NsecToTimespec(now.UnixNano())
+	return unix.ClockSettime(unix.CLOCK_REALTIME, &ts)
 }
 
 // applyStart makes the guest this start's: fresh randomness, the host's

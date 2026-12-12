@@ -26,6 +26,25 @@ func (s *server) fenced(fence *execenvv1.Fence) error {
 	return s.journal.Bind(wire.FenceFrom(fence))
 }
 
+// fileCommit revalidates the fence at publication. Never receive a body or
+// wait for a transfer lock while holding the server lock or stopping writers.
+func (s *server) fileCommit(ctx context.Context, fence *execenvv1.Fence) func(func() error) error {
+	return func(effect func() error) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.fenced(fence); err != nil {
+			return err
+		}
+		if effect == nil {
+			return nil
+		}
+		return s.journal.Stopped(ctx, effect)
+	}
+}
+
 func (s *server) Stat(_ context.Context, req *connect.Request[execenvv1.StatRequest]) (*connect.Response[execenvv1.FileInfo], error) {
 	if s.files == nil {
 		return nil, wire.Error(execenv.ErrUnavailable)
@@ -60,18 +79,17 @@ func (s *server) ReadFile(_ context.Context, req *connect.Request[execenvv1.Read
 	return wire.Pump(body, func(b []byte) error { return stream.Send(&execenvv1.ContentChunk{Data: b}) })
 }
 
-func (s *server) WriteFile(_ context.Context, stream *connect.ClientStream[execenvv1.WriteFileRequest]) (*connect.Response[execenvv1.FileInfo], error) {
+func (s *server) WriteFile(ctx context.Context, stream *connect.ClientStream[execenvv1.WriteFileRequest]) (*connect.Response[execenvv1.FileInfo], error) {
 	if !stream.Receive() || stream.Msg().GetHeader() == nil {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	h := stream.Msg().GetHeader()
 	body := wire.WriteChunks(stream.Receive, stream.Msg, stream.Err)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.fenced(h.GetFence()); err != nil {
+	commit := s.fileCommit(ctx, h.GetFence())
+	if err := commit(nil); err != nil {
 		return nil, wire.Error(err)
 	}
-	info, err := s.files.WriteFile(h.GetPath(), body, wire.WriteOptionsFrom(h))
+	info, err := s.files.WriteFileAtCommit(h.GetPath(), body, wire.WriteOptionsFrom(h), commit)
 	if err != nil {
 		return nil, wire.Error(err)
 	}
@@ -82,63 +100,45 @@ func (s *server) GetTransfer(_ context.Context, req *connect.Request[execenvv1.G
 	if s.files == nil {
 		return nil, wire.Error(execenv.ErrUnavailable)
 	}
-	s.mu.Lock()
 	offset, err := s.files.TransferOffset(req.Msg.GetTransferId())
-	s.mu.Unlock()
 	if err != nil {
 		return nil, wire.Error(err)
 	}
 	return connect.NewResponse(&execenvv1.Transfer{Offset: offset}), nil
 }
 
-func (s *server) MakeDirectory(_ context.Context, req *connect.Request[execenvv1.MakeDirectoryRequest]) (*connect.Response[execenvv1.MakeDirectoryResponse], error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.fenced(req.Msg.GetFence()); err != nil {
-		return nil, wire.Error(err)
-	}
-	if err := s.files.MakeDirectory(req.Msg.GetPath(), req.Msg.GetParents()); err != nil {
+func (s *server) MakeDirectory(ctx context.Context, req *connect.Request[execenvv1.MakeDirectoryRequest]) (*connect.Response[execenvv1.MakeDirectoryResponse], error) {
+	if err := s.fileCommit(ctx, req.Msg.GetFence())(func() error { return s.files.MakeDirectory(req.Msg.GetPath(), req.Msg.GetParents()) }); err != nil {
 		return nil, wire.Error(err)
 	}
 	return connect.NewResponse(&execenvv1.MakeDirectoryResponse{}), nil
 }
 
-func (s *server) Move(_ context.Context, req *connect.Request[execenvv1.MoveRequest]) (*connect.Response[execenvv1.MoveResponse], error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.fenced(req.Msg.GetFence()); err != nil {
-		return nil, wire.Error(err)
-	}
-	if err := s.files.Move(req.Msg.GetFrom(), req.Msg.GetTo()); err != nil {
+func (s *server) Move(ctx context.Context, req *connect.Request[execenvv1.MoveRequest]) (*connect.Response[execenvv1.MoveResponse], error) {
+	if err := s.fileCommit(ctx, req.Msg.GetFence())(func() error { return s.files.Move(req.Msg.GetFrom(), req.Msg.GetTo()) }); err != nil {
 		return nil, wire.Error(err)
 	}
 	return connect.NewResponse(&execenvv1.MoveResponse{}), nil
 }
 
-func (s *server) Remove(_ context.Context, req *connect.Request[execenvv1.RemoveRequest]) (*connect.Response[execenvv1.RemoveResponse], error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.fenced(req.Msg.GetFence()); err != nil {
-		return nil, wire.Error(err)
-	}
-	if err := s.files.Remove(req.Msg.GetPath(), req.Msg.GetRecursive()); err != nil {
+func (s *server) Remove(ctx context.Context, req *connect.Request[execenvv1.RemoveRequest]) (*connect.Response[execenvv1.RemoveResponse], error) {
+	if err := s.fileCommit(ctx, req.Msg.GetFence())(func() error { return s.files.Remove(req.Msg.GetPath(), req.Msg.GetRecursive()) }); err != nil {
 		return nil, wire.Error(err)
 	}
 	return connect.NewResponse(&execenvv1.RemoveResponse{}), nil
 }
 
-func (s *server) Import(_ context.Context, stream *connect.ClientStream[execenvv1.ImportRequest]) (*connect.Response[execenvv1.ImportResponse], error) {
+func (s *server) Import(ctx context.Context, stream *connect.ClientStream[execenvv1.ImportRequest]) (*connect.Response[execenvv1.ImportResponse], error) {
 	if !stream.Receive() || stream.Msg().GetHeader() == nil {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	h := stream.Msg().GetHeader()
 	body := wire.ImportChunks(stream.Receive, stream.Msg, stream.Err)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.fenced(h.GetFence()); err != nil {
+	commit := s.fileCommit(ctx, h.GetFence())
+	if err := commit(nil); err != nil {
 		return nil, wire.Error(err)
 	}
-	if err := s.files.Import(h.GetDir(), body); err != nil {
+	if err := s.files.ImportAtCommit(h.GetDir(), body, commit); err != nil {
 		return nil, wire.Error(err)
 	}
 	return connect.NewResponse(&execenvv1.ImportResponse{}), nil
@@ -237,6 +237,9 @@ func (c *Client) streamOut(ctx context.Context, op string, open func(context.Con
 }
 
 func (c *Client) WriteFile(ctx context.Context, fence execenv.ProjectionFence, path string, body io.Reader, opts execenv.WriteOptions) (execenv.FileInfo, error) {
+	if body == nil {
+		return execenv.FileInfo{}, execenv.ErrInvalid
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(c.ctx, cancel)
@@ -302,6 +305,9 @@ func (c *Client) Remove(ctx context.Context, fence execenv.ProjectionFence, path
 }
 
 func (c *Client) Import(ctx context.Context, fence execenv.ProjectionFence, dir string, body io.Reader) error {
+	if body == nil {
+		return execenv.ErrInvalid
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(c.ctx, cancel)

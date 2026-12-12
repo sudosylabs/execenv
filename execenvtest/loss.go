@@ -38,6 +38,7 @@ func RunLoss(t *testing.T, factory LossFactory) {
 		sh := StartShell(t, env, fence, "sh")
 		l.Lose(t, env.ID())
 		waitLost(t, env)
+		CheckClosedGate(t, env, fence, execenv.ErrLost)
 
 		// Output produced before the loss may still drain; the attachment
 		// then ends with ErrLost, never a clean end.

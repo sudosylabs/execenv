@@ -22,6 +22,10 @@ func allows(allow []net.IPNet, ip net.IP) bool {
 	return false
 }
 
+func planAttach(id execenv.ID, allow []net.IPNet) netAttach {
+	return planSubnet(id, firstSubnet, allow)
+}
+
 func TestParseAllowAcceptsIPv4Only(t *testing.T) {
 	t.Parallel()
 	got, err := parseAllow([]string{"10.0.0.1", "192.168.0.0/16"})
@@ -44,7 +48,7 @@ func TestParseAllowAcceptsIPv4Only(t *testing.T) {
 
 func TestNewRejectsBadAllow(t *testing.T) {
 	t.Parallel()
-	_, err := New(Config{
+	_, err := fixtureHost(Config{
 		WorkDir:  t.TempDir(),
 		Capacity: execenv.DefaultGrant.Times(1),
 		Images:   []Image{writeCatalogImage(t, t.TempDir(), "default", "root")},
@@ -143,7 +147,7 @@ func TestEnsureAllowlistUsesHostDests(t *testing.T) {
 func TestEnsureNetworkChangeConflicts(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	h, err := New(Config{
+	h, err := fixtureHost(Config{
 		WorkDir:  t.TempDir(),
 		Capacity: execenv.DefaultGrant.Times(2),
 		Images:   []Image{writeCatalogImage(t, dir, "default", "root")},

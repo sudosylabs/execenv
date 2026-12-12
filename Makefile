@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: check test test-race vet generate generated build bake isolation network certify
+.PHONY: check test test-race vet generate generated build bake isolation network process-events certify
 
 PKG := github.com/sudosylabs/execenv
 # buf compiles proto/ into internal/gen. It runs from its module so building
@@ -23,6 +23,7 @@ check: generated test test-race vet
 generate:
 	$(BUF) lint
 	$(BUF) generate
+	go run ./internal/cmd/boundclients
 
 # generated fails when internal/gen does not match proto/.
 generated: generate
@@ -44,14 +45,21 @@ vet:
 
 # Live isolation tests need a Linux host with the isolation device and
 # supervisor binaries. They are not part of check. Network allowlist
-# guest-side proofs are in isolated/network_linux_test.go (root) and
+# guest-side proofs are in isolated/network_live_linux_test.go (root) and
 # TestLiveAllowlistDeniesFromGuest (isolation hardware).
 isolation:
-	EXECENV_ISOLATION=1 go test -tags=isolation -count=1 ./isolated ./daemon
+	@test "$$(uname -s)" = Linux || (echo "isolation is linux-only" >&2; exit 2)
+	@test -n "$$EXECENV_FIXTURE_KERNEL" && test -n "$$EXECENV_FIXTURE_ROOTFS" || (echo "set the fixture kernel and rootfs paths" >&2; exit 2)
+	EXECENV_ISOLATION=1 sh scripts/test-in-netns go test -p 1 -tags=isolation -count=1 ./isolated ./daemon
 
 # Guest-side allowlist proof. Needs root and ip/iptables. Not part of check.
 network:
-	go test -count=1 ./isolated -run 'TestDeniedDestinationUnreachableFromGuestSide|TestLiveAllowlistDeniesFromGuest'
+	EXECENV_NETWORK=1 sh scripts/test-in-netns go test -tags=network -count=1 ./isolated -run '^TestDeniedDestinationUnreachableFromGuestSide$$'
+
+# The host kernel must provide process events, a unified hierarchy and cc.
+process-events:
+	@test "$$(uname -s)" = Linux || (echo "process-events is linux-only" >&2; exit 2)
+	EXECENV_PROCESS_EVENTS=1 go test -count=1 ./agent -run '^TestKernel(ProcessesRecordAChild|TracksExitOfLastThread)$$'
 
 # Certification path: a bootstrapped host through the daemon and remote
 # client. Requires fixture disks; missing paths fail instead of skip.

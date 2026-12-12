@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Go-1.26.11+-00ADD8?logo=go&logoColor=white" alt="Go 1.26.11+" />
+  <img src="https://img.shields.io/badge/Go-1.26.12+-00ADD8?logo=go&logoColor=white" alt="Go 1.26.12+" />
   <img src="https://img.shields.io/badge/linux%2Famd64-host-1793D1?logo=linux&logoColor=white" alt="linux/amd64 host" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-6D28D9" alt="Apache 2.0 license" /></a>
 </p>
@@ -47,9 +47,9 @@ go get github.com/sudosylabs/execenv@v1.2.3
 
 Client and host need not share a release. The wire is the protobuf schema in
 [`proto/execenv/v1`](proto/execenv/v1), spoken with Connect over HTTP/2, so
-callers in other languages can generate a client from it. When it connects,
-a client names the features it needs; a host that lacks one is refused at
-once with `ErrFeature`, before any grant is occupied. The host separately
+callers in other languages can generate a client from it. Both ends require
+[protocol 5](docs/protocol.md), including `ReleaseProcess`. A version
+mismatch returns `ErrFeature` before any grant is occupied. The host separately
 verifies the guest helper and its native journal before admitting an
 environment.
 
@@ -91,6 +91,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer host.Close()
 	run(ctx, host)
 }
 
@@ -144,9 +145,8 @@ func Dial() (execenv.Host, error) {
 ```
 
 `remote.New` dials, sends the token as a bearer credential, and checks that
-the wire protocol version matches and that the host offers the required
-features. Release and build stamps are for diagnostics. A verified client
-certificate may replace the token when the host enables mutual TLS. Keep one
+the host speaks protocol 5. Release and build stamps are for diagnostics.
+A verified client certificate may replace the token when the host enables mutual TLS. Keep one
 client per host for the life of the process: it holds two HTTP/2
 connections, one for control, processes and logs, one for file content, so
 a large upload never delays a keystroke. `Timeout` bounds dialing and the
@@ -348,7 +348,7 @@ is never evidence that the requested state was reached.
 
 Revocation is terminal even if destruction initially fails. Failed destruction
 keeps the grant's resources reserved until a successful retry. Administrative
-`Host.Revoke(id)` destroys the current grant; `Env.Revoke` targets only the
+`Host.Revoke(id)` targets the ID, including pending Ensure. `Env.Revoke` targets only the
 captured epoch and cannot destroy a replacement. Process reads bind the
 captured epoch; starts, input, resize and signals carry the fence.
 
@@ -1017,7 +1017,7 @@ Match with `errors.Is`. Wrappers preserve the sentinel.
 | `ErrDraining` | host is draining; it serves held grants only |
 | `ErrConflict` | live grant mismatch, stale fence, or unobserved guest change |
 | `ErrUnavailable` | host unusable, or it refused the client's credentials |
-| `ErrFeature` | the host does not offer a feature this client needs |
+| `ErrFeature` | the remote protocol versions differ |
 | `ErrFrozen` | I/O while frozen |
 | `ErrRevoked` | grant is gone |
 | `ErrLost` | grant's environment ended without a revoke; Revoke, then Ensure again |
@@ -1242,8 +1242,8 @@ What bootstrap does, in order:
    there is no container fallback.
 2. Finds `mkfs.ext4`, or stops and writes nothing.
 3. Creates the bin, state, and config directories.
-4. Installs the `execenv` daemon binary (from this tag, or `--execenv`
-   for an air-gapped file).
+4. Installs `execenvctl` and the `execenv` daemon (from this tag, or
+   `--execenv` for an air-gapped file) as a managed generation.
 5. Verifies an existing runtime and supervisor pair or downloads the pinned
    Firecracker and jailer. A managed pair is staged together and verified
    against the upstream release digest before the configuration selects it.
@@ -1393,16 +1393,17 @@ sudo execenvctl undrain
 ```
 
 A daemon whose grants would not survive a restart (the in-memory adapter)
-is not restarted while it holds any; `--force` restarts it anyway and
-destroys them. A running unit whose daemon does not answer is refused too,
-since then nothing can say what it holds.
+is not restarted while it holds any. On `install` and `remove`, `--force`
+allows a restart that destroys them. Upgrade always requires an empty host.
+A running unit whose daemon does not answer is refused too, since then
+nothing can say what it holds.
 
 execenvctl reaches the daemon on a Unix socket, `operator_socket` in Host
 configuration (bootstrap writes `/var/lib/execenv/operator.sock`, mode
 `0600`). It carries only drain requests, the live grant count and the
 images those grants run from, never grant operations, so grant callers on
-the network cannot take the host out of service. Drain state is not saved:
-every daemon start begins serving.
+the network cannot take the host out of service.
+A managed restart preserves a manual drain until `execenvctl undrain`.
 
 ### Give the application what it needs
 
@@ -1416,11 +1417,15 @@ entirely the application’s job.
 
 ### Upgrade
 
-Install a newer `execenvctl` for the target tag, then:
+Upgrade requires the managed layout created by bootstrap. Keep the
+verified manager for the target tag outside the installation directory.
+Run each command after the previous one succeeds.
 
 ```sh
-sudo execenvctl drain
-sudo execenvctl upgrade
+sudo ./execenvctl drain --timeout 30m
+sudo ./execenvctl upgrade
+sudo ./execenvctl status
+sudo ./execenvctl undrain
 ```
 
 Upgrade verifies both binaries and every installed catalog ID from the
@@ -1428,7 +1433,7 @@ target tag before publishing replacements, then restarts the daemon. The
 daemon must have no live grants, including suspended grants, because a
 release can change the guest protocol or the boot artifacts needed for
 restore. A failed restart leaves an upgrade pending. Re-run upgrade to
-retry the restart.
+finish activation. See [operations](docs/operations.md) for rollback and recovery.
 Token, TLS files, listen address, capacity, and allowlist stay.
 If an installed id is missing from the new index, upgrade fails before
 binaries move. When everything already matches: `upgraded=already current`.
@@ -1437,10 +1442,8 @@ Managed installations use Firecracker and jailer 1.17.0. Before changing
 the pair, let running grants finish and thaw any grants suspended with
 the old runtime while it can still load their saved state. Revoke each
 grant after you have recovered any needed output or workspace changes.
-Then run `execenvctl drain` followed by `execenvctl upgrade`. The old
-runtime continues to run any monitors it already started. Restart the
-drained daemon to activate the selected pair. Reusable templates are
-rebuilt for the new runtime.
+Follow the upgrade steps above. The managed restart activates the selected
+pair. Reusable templates are rebuilt for the new runtime.
 
 For an externally managed pair, run `firecracker --version` and
 `jailer --version` using the executable paths in Host configuration.
@@ -1448,9 +1451,9 @@ Both must report the same stable version, at least 1.16.2. Drain the
 host before replacing the pair through your package manager and restarting
 the daemon. See the [Firecracker advisory](https://github.com/firecracker-microvm/firecracker/security/advisories/GHSA-48ww-rqpp-2mgm).
 
-The updated daemon requires guest protocol 6. Upgrade installed images
+The updated daemon requires guest protocol 7. Upgrade installed images
 from the same release as the daemon, or rebuild locally managed images
-with its guest helper. Remote protocol 4 remains supported.
+with its guest helper. Both remote peers must use protocol 5.
 
 ---
 

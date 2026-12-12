@@ -20,7 +20,7 @@ func (c *Client) DialPort(ctx context.Context, port int) (execenv.PortConn, erro
 	if err := c.ioGuard(); err != nil {
 		return nil, err
 	}
-	return wire.OpenPort(ctx, c.ctx, portconn.DialTimeout, c.ports.DialPort, &execenvv1.PortOpen{Port: int32(port)}, func(err error) error {
+	return wire.OpenPort(ctx, c.ctx, portconn.DialTimeout, c.agent.DialPort, &execenvv1.PortOpen{Port: int32(port)}, func(err error) error {
 		return wire.HostError("dial_port", err)
 	})
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sudosylabs/execenv/internal/capacity"
 	"github.com/sudosylabs/execenv/internal/control"
 	"github.com/sudosylabs/execenv/internal/grants"
+	"github.com/sudosylabs/execenv/internal/hoststats"
 	"github.com/sudosylabs/execenv/internal/lifetime"
 	"github.com/sudosylabs/execenv/internal/procs"
 	"github.com/sudosylabs/execenv/internal/seed"
@@ -76,10 +77,14 @@ type Config struct {
 	// Zero uses the defaults of 4 GiB and 100,000 manifest entries.
 	SeedStagingBytes   int64
 	SeedStagingEntries int64
+	// SnapshotBytes bounds retained and staged snapshots, templates,
+	// grant metadata and recovery headroom. Zero selects 16 GiB.
+	SnapshotBytes int64
 }
 
 // Host occupies grants as isolated microVMs.
 type Host struct {
+	metrics hoststats.Counters
 	mu      sync.Mutex
 	cfg     Config
 	images  map[execenv.Image]*imageRecord
@@ -97,8 +102,10 @@ type Host struct {
 	lost      map[execenv.ID]*environment
 	lostCount int
 	draining  bool
-	lock      *os.File
+	lock      *hostLock
 	templates *templates
+	snapshots *snapshotBudget
+	links     subnetPool
 }
 
 type ensureCall struct {
@@ -115,6 +122,10 @@ type ensureCall struct {
 // device to be present; Ready and Ensure re-check and fail closed if it is
 // gone. That lets a daemon start and report unusable instead of crashing.
 func New(cfg Config) (*Host, error) {
+	return configuredHost(cfg, func() error { return probePlatform(cfg) }, newProcessLauncher(cfg), allowAttacher{})
+}
+
+func configuredHost(cfg Config, probe func() error, launch launcher, attach attacher) (*Host, error) {
 	if cfg.WorkDir == "" {
 		return nil, execenv.Error("isolated", execenv.ErrInvalid)
 	}
@@ -128,7 +139,7 @@ func New(cfg Config) (*Host, error) {
 		}
 		shapes[s.Name] = true
 	}
-	pool, err := capacity.New(cfg.Capacity, cfg.Defaults, cfg.GrantMax)
+	pool, err := machinePool(&cfg)
 	if err != nil {
 		return nil, execenv.Error("isolated", err)
 	}
@@ -142,28 +153,34 @@ func New(cfg Config) (*Host, error) {
 		}
 		images[image.ID] = newImageRecord(image)
 	}
-	return newHost(cfg, pool, images, func() error { return probePlatform(cfg) }, newProcessLauncher(cfg), allowAttacher{})
+	return newHost(cfg, pool, images, probe, launch, attach)
 }
 
 // newHost serves cfg.WorkDir with launch. Under the work directory lock it
 // adopts the grants a previous host left running and releases the rest
 // (jailed monitors, mounts, grant links), before any caller can reach it.
 func newHost(cfg Config, pool *capacity.Pool, images map[execenv.Image]*imageRecord, probe func() error, launch launcher, attach attacher) (*Host, error) {
-	lock, err := prepareWorkDir(cfg.WorkDir)
+	lock, err := lockHost(cfg.WorkDir, launch)
 	if err != nil {
 		return nil, execenv.Error("isolated", err)
 	}
+	snapshots, err := openSnapshotBudget(cfg.WorkDir, cfg.SnapshotBytes)
+	if err != nil {
+		_ = lock.Close()
+		return nil, execenv.Error("isolated", err)
+	}
 	h := &Host{
-		cfg:     cfg,
-		images:  images,
-		pool:    pool,
-		probe:   probe,
-		launch:  launch,
-		attach:  attach,
-		grants:  make(map[execenv.ID]*environment),
-		pending: make(map[execenv.ID]*ensureCall),
-		lost:    make(map[execenv.ID]*environment),
-		lock:    lock,
+		snapshots: snapshots,
+		cfg:       cfg,
+		images:    images,
+		pool:      pool,
+		probe:     probe,
+		launch:    launch,
+		attach:    attach,
+		grants:    make(map[execenv.ID]*environment),
+		pending:   make(map[execenv.ID]*ensureCall),
+		lost:      make(map[execenv.ID]*environment),
+		lock:      lock,
 	}
 	h.hub = grants.New(h.grantSnapshot)
 	seeds, err := seed.Open(filepath.Join(cfg.WorkDir, "seeds"), seed.Budget{Bytes: cfg.SeedStagingBytes, Entries: cfg.SeedStagingEntries})
@@ -207,12 +224,6 @@ func (h *Host) ImagesInUse() []execenv.Image {
 		if !seen[env.spec.Image] {
 			seen[env.spec.Image] = true
 			out = append(out, env.spec.Image)
-		}
-	}
-	for _, call := range h.pending {
-		if !seen[call.spec.Image] {
-			seen[call.spec.Image] = true
-			out = append(out, call.spec.Image)
 		}
 	}
 	for _, pending := range h.pending {
@@ -272,6 +283,12 @@ func (h *Host) Ready(ctx context.Context) (execenv.Report, error) {
 	images := h.snapshotImages()
 	held := len(h.pending) + len(h.grants) - h.retainedLossesLocked()
 	lost, draining := h.lostCount, h.draining
+	stats := h.metrics.Snapshot()
+	for _, e := range h.grants {
+		r, _ := e.control.Peek()
+		e.stats.AddTo(&stats, r)
+	}
+
 	h.mu.Unlock()
 	if usable && draining {
 		usable, reason = false, execenv.ReasonDraining
@@ -282,13 +299,15 @@ func (h *Host) Ready(ctx context.Context) (execenv.Report, error) {
 	if len(h.cfg.Allow) > 0 {
 		networks = append(networks, execenv.NetworkAllowlist)
 	}
-	report := execenv.Report{Usable: usable, Reason: reason, Images: verifiedIDs(images), Networks: networks, Grants: held, Lost: lost, Release: execenv.Release, Isolation: execenv.IsolationVM, Templates: h.templates.status()}
+	report := execenv.Report{Operations: stats, Usable: usable, Reason: reason, Images: verifiedIDs(images), Networks: networks, Grants: held, Lost: lost, Release: execenv.Release, Isolation: execenv.IsolationVM, Templates: h.templates.status()}
 	h.pool.Fill(&report)
 	return report, nil
 }
 
 // Ensure starts a microVM for a new grant or returns the existing occupancy.
-func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, error) {
+func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (_ execenv.Env, resultErr error) {
+	started := time.Now()
+	defer func() { h.metrics.Admission(started, resultErr) }()
 	if err := ctx.Err(); err != nil {
 		return nil, execenv.Error("ensure", err)
 	}
@@ -296,6 +315,9 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 		return nil, execenv.Error("ensure", err)
 	}
 	spec.Resources = h.pool.Resolve(spec.Resources)
+	if spec.Resources.MemoryBytes%(1<<20) != 0 {
+		return nil, execenv.Error("ensure", execenv.ErrInvalid)
+	}
 	spec.Labels = maps.Clone(spec.Labels)
 	h.mu.Lock()
 	if env, call, err := h.occupiedLocked(spec); env != nil || call != nil || err != nil {
@@ -359,6 +381,7 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 	treeDir := filepath.Join(h.cfg.WorkDir, "grants", string(spec.ID), workspaceName)
 	dests := append([]string(nil), h.cfg.Allow...)
 	h.mu.Unlock()
+	ctl.Track(&h.metrics)
 	ctl.OnChange(h.hub.Poke)
 	env := &environment{
 		gone:    make(chan struct{}),
@@ -375,7 +398,7 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 	env.public = env
 	env.procs = procs.New(env.startProcess)
 	grantDir := filepath.Dir(treeDir)
-	if err := createGrantDir(grantDir, spec.ID); err != nil {
+	if err := h.snapshots.createGrant(grantDir, spec.ID); err != nil {
 		return h.completeEnsure(call, env, err)
 	}
 	call.ownsDir = true
@@ -385,7 +408,7 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 	var att *netAttach
 	if spec.Network == execenv.NetworkAllowlist {
 		var err error
-		att, err = h.attach.Setup(spec.ID, dests)
+		att, err = h.setupNetwork(spec.ID, dests)
 		env.attach = att
 		if err != nil {
 			return h.completeEnsure(call, env, err)
@@ -436,25 +459,52 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 
 // expire applies a grant's wall or idle timeout.
 func (h *Host) expire(env *environment, r lifetime.Reason) {
+	if r == lifetime.Wall {
+		env.control.Expire()
+		lifetime.Retire(env.retired, func(ctx context.Context) error { return h.expireExact(ctx, env, r) })
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if r == lifetime.Idle && env.spec.IdleAction == execenv.IdleFreeze {
-		_, _ = env.control.IdleWhen(ctx, env.timer.IdleDue, func(execenv.ControlReceipt) error { return env.freeze(ctx) })
-		return
+	_ = h.expireExact(ctx, env, r)
+}
+
+// Serialize the choice of cleanup with loss and explicit revoke. A timer
+// can finish stopping a lost machine, but cannot acknowledge its loss.
+func (h *Host) expireExact(ctx context.Context, env *environment, r lifetime.Reason) error {
+	env.cleanup.Lock()
+	defer env.cleanup.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if r == lifetime.Idle && env.spec.IdleAction == execenv.IdleSuspend {
-		suspend := func(done execenv.ControlReceipt) error { return env.suspend(ctx, done) }
-		// A running grant is frozen and saved; one the caller froze is
-		// saved as it is.
-		if ran, _ := env.control.IdleWhen(ctx, env.timer.IdleDue, suspend); !ran {
-			_, _ = env.control.SuspendWhen(ctx, env.timer.IdleDue, suspend)
+	if receipt, lost := env.control.Peek(); lost {
+		h.mu.Lock()
+		pending := h.grants[env.id] == env
+		h.mu.Unlock()
+		if !pending {
+			return nil
 		}
-		return
+		err := h.cleanupLost(env, receipt)
+		h.hub.Poke()
+		return err
 	}
-	if r == lifetime.Idle {
-		_ = h.revokeExactWhen(ctx, env, env.timer.IdleDue)
-	} else {
-		_ = h.revokeExact(ctx, env)
+	if r == lifetime.Wall {
+		return h.revokeLocked(ctx, env, nil)
+	}
+	switch env.spec.IdleAction {
+	case execenv.IdleFreeze:
+		_, err := env.control.IdleWhen(ctx, env.timer.IdleDue, func(execenv.ControlReceipt) error { return env.freeze(ctx) })
+		return err
+	case execenv.IdleSuspend:
+		suspend := func(done execenv.ControlReceipt) error { return env.suspend(ctx, done) }
+		// A running grant is frozen and saved. One the caller froze is saved as it is.
+		if ran, err := env.control.IdleWhen(ctx, env.timer.IdleDue, suspend); ran {
+			return err
+		}
+		_, err := env.control.SuspendWhen(ctx, env.timer.IdleDue, suspend)
+		return err
+	default:
+		return h.revokeLocked(ctx, env, env.timer.IdleDue)
 	}
 }
 
@@ -470,7 +520,7 @@ func (h *Host) occupiedLocked(spec execenv.Spec) (*environment, *ensureCall, err
 		env.mu.Lock()
 		ended := env.revoked
 		env.mu.Unlock()
-		if ended || receipt.State == execenv.ControlRevoked {
+		if ended || env.control.Expired() || receipt.State == execenv.ControlRevoked {
 			return nil, nil, execenv.ErrRevoked
 		}
 		if !execenv.SameGrant(env.spec, spec) {
@@ -513,12 +563,16 @@ func (h *Host) completeEnsure(call *ensureCall, env *environment, err error) (ex
 		}
 		err = execenv.Error("ensure", errors.Join(err, cleanupErr))
 	}
+	env.mu.Lock()
+	client := env.client
+	env.mu.Unlock()
 	h.mu.Lock()
 	delete(h.pending, call.spec.ID)
 	if err == nil || cleanupErr != nil {
 		// A failed cleanup remains owned until Revoke can finish it.
 		h.grants[call.spec.ID] = env
 	} else {
+		h.links.release(call.spec.ID)
 		h.pool.Release(call.spec.ID)
 	}
 	if err == nil && env.timer != nil {
@@ -534,7 +588,7 @@ func (h *Host) completeEnsure(call *ensureCall, env *environment, err error) (ex
 		return nil, err
 	}
 	go env.watch()
-	go env.watchLink(env.client)
+	go env.watchLink(client)
 	return env.public, nil
 }
 
@@ -591,12 +645,13 @@ func (h *Host) Revoke(ctx context.Context, id execenv.ID) error {
 }
 
 func (h *Host) revokeExact(ctx context.Context, env *environment) error {
-	return h.revokeExactWhen(ctx, env, nil)
-}
-
-func (h *Host) revokeExactWhen(ctx context.Context, env *environment, eligible func() bool) error {
 	env.cleanup.Lock()
 	defer env.cleanup.Unlock()
+	return h.revokeLocked(ctx, env, nil)
+}
+
+// revokeLocked requires env.cleanup and may release the grant ID.
+func (h *Host) revokeLocked(ctx context.Context, env *environment, eligible func() bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -621,8 +676,10 @@ func (h *Host) revokeExactWhen(ctx context.Context, env *environment, eligible f
 	h.mu.Lock()
 	delete(h.grants, env.id)
 	delete(h.lost, env.id)
+	env.timer.Stop()
 	close(env.retired)
 	if active {
+		h.links.release(env.id)
 		h.pool.Release(env.id)
 	}
 	h.mu.Unlock()
@@ -631,7 +688,7 @@ func (h *Host) revokeExactWhen(ctx context.Context, env *environment, eligible f
 }
 
 // lose releases an ended grant's resources and retains the lost epoch.
-// Cleanup may be retried by revoke if stopping or clearing the grant fails.
+// A deadline or explicit revoke can retry unfinished cleanup.
 func (h *Host) lose(env *environment, current func() bool) {
 	env.cleanup.Lock()
 	defer env.cleanup.Unlock()
@@ -642,21 +699,32 @@ func (h *Host) lose(env *environment, current func() bool) {
 		return
 	}
 	_, _ = env.control.Lose(context.Background(), current, func(receipt execenv.ControlReceipt) error {
-		stateErr := env.persistState(receipt, true)
-		stopErr := env.stop(execenv.ErrLost)
-		err := errors.Join(stateErr, stopErr)
-		if err == nil {
-			err = clearLostGrant(h.cfg.WorkDir, env.id)
-		}
-		h.mu.Lock()
-		h.lostCount++
-		h.lost[env.id] = env
-		if err == nil {
-			delete(h.grants, env.id)
-			h.pool.Release(env.id)
-		}
-		h.mu.Unlock()
-		return err
+		return h.cleanupLost(env, receipt)
 	})
 	h.hub.Poke()
+}
+
+// cleanupLost runs under env.cleanup, including on retries after a failed
+// state write. Stop even if persistence fails and retain capacity until
+// the receipt is durable and all machine resources are gone.
+func (h *Host) cleanupLost(env *environment, receipt execenv.ControlReceipt) error {
+	stateErr := env.persistState(receipt, true)
+	stopErr := env.stop(execenv.ErrLost)
+	err := errors.Join(stateErr, stopErr)
+	if err == nil {
+		err = clearLostGrant(h.cfg.WorkDir, env.id)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.lost[env.id] != env {
+		h.lostCount++
+		h.lost[env.id] = env
+	}
+	if err == nil {
+		env.timer.Stop()
+		delete(h.grants, env.id)
+		h.links.release(env.id)
+		h.pool.Release(env.id)
+	}
+	return err
 }

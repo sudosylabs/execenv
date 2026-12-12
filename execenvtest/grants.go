@@ -44,10 +44,46 @@ func runGrants(t *testing.T, factory Factory) {
 		if g, err := w.Next(ctx); err != nil || g.State != execenv.GrantFrozen || g.FenceRevision != frozen.FenceRevision {
 			t.Fatalf("watched freeze = %+v, %v", g, err)
 		}
-		if err := host.Revoke(ctx, "followed"); err != nil {
+		all, err := host.WatchHost(ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if g, err := w.Next(ctx); err != nil || g.State != execenv.GrantRevoked {
+		defer all.Close()
+		for {
+			ev, err := all.Next(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ev.Grant != nil && ev.Grant.Epoch == env.Epoch() {
+				break
+			}
+		}
+		terminal := frozen
+		terminal.FenceRevision++
+		if _, err := env.Control(ctx, execenv.ControlRequest{Fence: terminal, State: execenv.ControlRevoked}); err != nil {
+			t.Fatal(err)
+		}
+		replacement, err := host.Ensure(ctx, execenv.Spec{ID: env.ID(), Image: "default"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for {
+			ev, err := all.Next(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ev.Grant == nil {
+				continue
+			}
+			if ev.Grant.Epoch != env.Epoch() || ev.Grant.FenceRevision != terminal.FenceRevision || ev.Grant.State != execenv.GrantRevoked {
+				t.Fatalf("host lost terminal revision: %+v", ev.Grant)
+			}
+			break
+		}
+		if err := replacement.Revoke(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if g, err := w.Next(ctx); err != nil || g.State != execenv.GrantRevoked || g.FenceRevision != terminal.FenceRevision {
 			t.Fatalf("watched revoke = %+v, %v", g, err)
 		}
 		if _, err := w.Next(ctx); !errors.Is(err, io.EOF) {

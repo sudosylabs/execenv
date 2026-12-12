@@ -18,6 +18,7 @@ import (
 	"github.com/sudosylabs/execenv/internal/control"
 	"github.com/sudosylabs/execenv/internal/files"
 	"github.com/sudosylabs/execenv/internal/grants"
+	"github.com/sudosylabs/execenv/internal/hoststats"
 	"github.com/sudosylabs/execenv/internal/journal"
 	"github.com/sudosylabs/execenv/internal/lifetime"
 	"github.com/sudosylabs/execenv/internal/portconn"
@@ -51,11 +52,16 @@ type Config struct {
 
 // Host is an in-process execenv.Host. It is not isolated.
 type Host struct {
+	metrics  hoststats.Counters
 	mu       sync.Mutex
 	images   []execenv.Image
 	pool     *capacity.Pool
 	unusable bool
 	workDir  string
+	owned    bool
+	closed   bool
+	closeMu  sync.Mutex
+	seedOps  sync.WaitGroup
 	seeds    *seed.Store
 	grants   map[execenv.ID]*environment
 	// lost holds grants whose environment ended without a revoke until the
@@ -68,6 +74,7 @@ type Host struct {
 }
 
 type environment struct {
+	stats     hoststats.Grant
 	ports     portconn.Set
 	listeners map[netip.AddrPort]portListener
 
@@ -111,24 +118,27 @@ func New(cfg Config) (*Host, error) {
 	if err != nil {
 		return nil, execenv.Error("memory", err)
 	}
-	seedDir := filepath.Join(cfg.WorkDir, "seeds")
-	if cfg.WorkDir == "" {
-		if seedDir, err = os.MkdirTemp("", "execenv-seeds-"); err != nil {
+	owned := cfg.WorkDir == ""
+	if owned {
+		if cfg.WorkDir, err = os.MkdirTemp("", "execenv-memory-"); err != nil {
 			return nil, execenv.Error("memory", err)
 		}
 	}
-	seeds, err := seed.Open(seedDir, seed.Budget{})
+	seeds, err := seed.Open(filepath.Join(cfg.WorkDir, "seeds"), seed.Budget{})
 	if err != nil {
+		if owned {
+			_ = os.RemoveAll(cfg.WorkDir)
+		}
 		return nil, execenv.Error("memory", err)
 	}
 	h := &Host{
 		images:   append([]execenv.Image(nil), cfg.Images...),
 		pool:     pool,
 		unusable: cfg.Unusable,
-		workDir:  cfg.WorkDir,
-		seeds:    seeds,
-		grants:   make(map[execenv.ID]*environment),
-		lost:     make(map[execenv.ID]*environment),
+		workDir:  cfg.WorkDir, owned: owned,
+		seeds:  seeds,
+		grants: make(map[execenv.ID]*environment),
+		lost:   make(map[execenv.ID]*environment),
 	}
 	h.hub = grants.New(h.grantSnapshot)
 	return h, nil
@@ -198,14 +208,19 @@ func (h *Host) Ready(ctx context.Context) (execenv.Report, error) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	usable, reason := !h.unusable, ""
+	usable, reason := !h.unusable && !h.closed, ""
 	switch {
 	case !usable:
 		reason = execenv.ReasonUnavailable
 	case h.draining:
 		usable, reason = false, execenv.ReasonDraining
 	}
-	report := execenv.Report{
+	stats := h.metrics.Snapshot()
+	for _, e := range h.grants {
+		r, _ := e.control.Peek()
+		e.stats.AddTo(&stats, r)
+	}
+	report := execenv.Report{Operations: stats,
 		Usable:    usable,
 		Reason:    reason,
 		Grants:    len(h.grants),
@@ -220,7 +235,9 @@ func (h *Host) Ready(ctx context.Context) (execenv.Report, error) {
 }
 
 // Ensure creates or returns the grant named by spec.
-func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, error) {
+func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (_ execenv.Env, resultErr error) {
+	started := time.Now()
+	defer func() { h.metrics.Admission(started, resultErr) }()
 	if err := ctx.Err(); err != nil {
 		return nil, execenv.Error("ensure", err)
 	}
@@ -231,6 +248,9 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 	spec.Labels = maps.Clone(spec.Labels)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.closed {
+		return nil, execenv.Error("ensure", execenv.ErrClosed)
+	}
 	if h.unusable {
 		return nil, execenv.Error("ensure", execenv.ErrUnavailable)
 	}
@@ -238,6 +258,9 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 		return nil, execenv.Error("ensure", execenv.ErrLost)
 	}
 	if env, ok := h.grants[spec.ID]; ok {
+		if env.control.Expired() {
+			return nil, execenv.ErrRevoked
+		}
 		if !execenv.SameGrant(env.spec, spec) {
 			return nil, execenv.Error("ensure", execenv.ErrConflict)
 		}
@@ -292,14 +315,17 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 	env.dirty.touch()
 	env.journal.Watch(env.dirty)
 	if env.files, err = files.New(workspace, filepath.Join(grantDir, "staging")); err != nil {
+		env.journal.Close()
 		_ = os.RemoveAll(grantDir)
 		h.pool.Release(spec.ID)
 		return nil, execenv.Error("ensure", execenv.ErrUnavailable)
 	}
+	env.journal.ShareFiles(env.files)
 	// The in-memory processes are a stand-in shell, not processes; they run
 	// above the same process manager every adapter shares.
 	env.procs = procs.New(env.startProcess)
 	env.public = env
+	env.control.Track(&h.metrics)
 	if spec.WallTimeout > 0 || spec.IdleTimeout > 0 {
 		env.timer = lifetime.New(func(r lifetime.Reason) { h.expire(env, r) })
 		env.public = lifetime.Watch(env, env.timer)
@@ -313,6 +339,11 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 
 // expire applies a grant's wall or idle timeout.
 func (h *Host) expire(env *environment, r lifetime.Reason) {
+	if r == lifetime.Wall {
+		env.control.Expire()
+		lifetime.Retire(env.retired, func(ctx context.Context) error { return h.revokeExact(ctx, env) })
+		return
+	}
 	ctx := context.Background()
 	if r == lifetime.Idle && env.spec.IdleAction == execenv.IdleFreeze {
 		_, _ = env.control.IdleWhen(ctx, env.timer.IdleDue, func(execenv.ControlReceipt) error { return env.freeze(ctx) })
@@ -327,11 +358,7 @@ func (h *Host) expire(env *environment, r lifetime.Reason) {
 		}
 		return
 	}
-	if r == lifetime.Idle {
-		_ = h.revokeExactWhen(ctx, env, env.timer.IdleDue)
-	} else {
-		_ = h.revokeExact(ctx, env)
-	}
+	_ = h.revokeExactWhen(ctx, env, env.timer.IdleDue)
 }
 
 // LookupEpoch resolves an epoch-bound handle for the remote server.
@@ -374,6 +401,7 @@ func (h *Host) Revoke(ctx context.Context, id execenv.ID) error {
 		return err
 	}
 	delete(h.grants, id)
+	env.timer.Stop()
 	close(env.retired)
 	h.hub.Poke()
 	h.pool.Release(id)
@@ -395,6 +423,7 @@ func (h *Host) revokeExactWhen(ctx context.Context, env *environment, eligible f
 			return nil
 		}
 		delete(h.lost, env.id)
+		env.timer.Stop()
 		close(env.retired)
 		h.hub.Poke()
 	}
@@ -409,6 +438,7 @@ func (h *Host) revokeExactWhen(ctx context.Context, env *environment, eligible f
 		return nil
 	}
 	delete(h.grants, env.id)
+	env.timer.Stop()
 	close(env.retired)
 	h.hub.Poke()
 	h.pool.Release(env.id)
@@ -503,8 +533,14 @@ func (e *environment) revoke() error {
 }
 
 // stop ends the environment for cause, ErrRevoked or ErrLost.
-func (e *environment) stop(cause error) error {
-	e.timer.Stop()
+func (e *environment) stop(cause error) (resultErr error) {
+	started := time.Now()
+	defer func() { e.host.metrics.Cleanup(&e.stats, started, resultErr) }()
+	// A failed user revoke must leave the wall deadline armed through
+	// cleanup and receipt persistence. A lost epoch awaits explicit release.
+	if errors.Is(cause, execenv.ErrLost) {
+		e.timer.Stop()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.revoked = true
@@ -516,6 +552,45 @@ func (e *environment) stop(cause error) error {
 	e.journalMu.Lock()
 	e.journal.Close()
 	e.journalMu.Unlock()
-	_ = os.RemoveAll(e.grantDir)
-	return nil
+	return os.RemoveAll(e.grantDir)
+}
+
+// Close refuses new work, retires every grant and removes automatically
+// allocated storage. An explicit WorkDir and its seeds belong to the caller.
+// It is safe to repeat Close, including after a cleanup error.
+func (h *Host) Close() error {
+	h.closeMu.Lock()
+	defer h.closeMu.Unlock()
+	h.mu.Lock()
+	h.closed = true
+	envs := make([]*environment, 0, len(h.grants)+len(h.lost))
+	for _, e := range h.grants {
+		envs = append(envs, e)
+	}
+	for _, e := range h.lost {
+		envs = append(envs, e)
+	}
+	h.mu.Unlock()
+	var result error
+	for _, e := range envs {
+		result = errors.Join(result, h.revokeExact(context.Background(), e))
+	}
+	h.seedOps.Wait()
+	if result == nil && h.owned {
+		result = os.RemoveAll(h.workDir)
+		if result == nil {
+			h.owned = false
+		}
+	}
+	return result
+}
+
+func (h *Host) beginSeed() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.seedOps.Add(1)
+	return true
 }

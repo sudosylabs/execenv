@@ -142,25 +142,9 @@ func TestInstallFetchesFixtureAndLeavesToken(t *testing.T) {
 		t.Fatalf("kernel downloads = %d, want 1", kernelHits)
 	}
 
-	host, err := isolated.New(isolated.Config{
-		WorkDir: filepath.Join(root, "ready"),
-		Images: []isolated.Image{{
-			ID:     "fixture",
-			Kernel: cfg.Images[0].Kernel,
-			Rootfs: cfg.Images[0].Rootfs,
-			Hash:   cfg.Images[0].Hash,
-		}},
-		Capacity: execenv.DefaultGrant.Times(1),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := host.Ready(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Images) != 1 || report.Images[0] != "fixture" {
-		t.Fatalf("Ready() Images = %v", report.Images)
+	ids := isolated.VerifiedImages([]isolated.Image{{ID: "fixture", Kernel: cfg.Images[0].Kernel, Rootfs: cfg.Images[0].Rootfs, Hash: cfg.Images[0].Hash}})
+	if len(ids) != 1 || ids[0] != "fixture" {
+		t.Fatalf("installed catalog = %v", ids)
 	}
 }
 

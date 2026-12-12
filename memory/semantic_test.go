@@ -7,11 +7,12 @@ import (
 	"testing"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 )
 
 func TestObservationsPreserveOriginalContentAndSubtreeIdentity(t *testing.T) {
-	host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}})
 	if err != nil {
 		t.Fatal(err)
 	}

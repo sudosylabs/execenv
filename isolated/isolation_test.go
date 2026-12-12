@@ -151,7 +151,7 @@ func TestLiveStaleCleanupAfterCrash(t *testing.T) {
 	if err := createGrantDir(dir, id); err != nil {
 		t.Fatal(err)
 	}
-	att, err := first.attach.Setup(id, []string{"192.0.2.1"})
+	att, err := first.setupNetwork(id, []string{"192.0.2.1"})
 	if att != nil {
 		t.Cleanup(func() {
 			if err := att.close(); err != nil {

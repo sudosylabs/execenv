@@ -1,10 +1,12 @@
 package journal
 
 import (
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
-	"strings"
+	"strconv"
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/internal/content"
@@ -12,187 +14,136 @@ import (
 	"github.com/sudosylabs/execenv/internal/tree"
 )
 
-func applyHome(store *content.Store, home string, batch tree.Batch) error {
-	var undos []func() error
-	var drop []string
-	rollback := func() {
-		for i := len(undos) - 1; i >= 0; i-- {
-			_ = undos[i]()
-		}
-	}
-	for _, mut := range batch.Mutations {
-		undo, stashPath, err := applyDisk(store, home, mut)
-		if err != nil {
-			rollback()
-			return err
-		}
-		undos = append(undos, undo)
-		if stashPath != "" {
-			drop = append(drop, stashPath)
-		}
-	}
-	for _, path := range drop {
-		_ = os.RemoveAll(path)
-	}
-	return nil
+// A transaction keeps rollback entries on the same filesystem in private
+// storage. Renaming a guest directory can never carry its backups with it.
+type transaction struct {
+	dir   string
+	undos []func() error
 }
 
-func applyDisk(store *content.Store, home string, mut tree.Mutation) (undo func() error, stashPath string, err error) {
+// commitHome finishes ownership changes before dropping any originals.
+// Only a proven rollback may return ErrQuota. A failed undo or cleanup
+// makes the outcome uncertain and must leave the barrier closed.
+func (j *Journal) commitHome(batch tree.Batch, roots []string) error {
+	dir, err := os.MkdirTemp(j.store.Dir(), ".rollback-")
+	if err != nil {
+		return content.DiskError(err)
+	}
+	tx := transaction{dir: dir}
+	for _, m := range batch.Mutations {
+		if err = tx.apply(j.store, j.home, m); err != nil {
+			break
+		}
+		if j.afterDisk != nil {
+			if err = j.afterDisk(m); err != nil {
+				break
+			}
+		}
+	}
+	if err == nil {
+		err = j.ownTree(roots, &tx)
+	}
+	if err != nil {
+		for _, undo := range slices.Backward(tx.undos) {
+			if undo() != nil {
+				// Leave private originals in place for teardown.
+				return execenv.ErrUnavailable
+			}
+		}
+	}
+	if os.RemoveAll(dir) != nil {
+		return execenv.ErrUnavailable
+	}
+	return content.DiskError(err)
+}
+
+func (tx *transaction) apply(store *content.Store, home string, mut tree.Mutation) error {
 	full, err := execenv.ResolvePath(home, mut.Path)
 	if err != nil {
-		return nil, "", err
+		return err
 	}
-	nop := func() error { return nil }
 	switch mut.Op {
 	case tree.OpCreate, tree.OpReplace:
-		// The snapshot proves nothing observed is here, so anything present
-		// is an ignored guest path. A projected directory adopts an ignored
-		// directory; a file replaces what was there, as a checkout does.
+		// A projected directory adopts an ignored guest directory unless
+		// this is an explicit overwrite.
 		if info, err := os.Lstat(full); err == nil && info.IsDir() && mut.Kind == tree.KindDirectory && !mut.Overwrite {
-			return nop, "", nil
+			return nil
 		}
-		prev, side, err := stash(full)
-		if err != nil {
-			return nil, "", err
+		if err := tx.stash(full); err != nil {
+			return err
 		}
 		if mut.Kind == tree.KindDirectory {
-			if err := os.MkdirAll(full, 0o755); err != nil {
-				_ = prev()
-				return nil, "", err
-			}
-			return prev, side, nil
+			return os.Mkdir(full, 0o755)
 		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			_ = prev()
-			return nil, "", err
+		// Copies are private too, including a partial copy on quota failure.
+		tmp := filepath.Join(tx.dir, "next")
+		if err := store.Place(mut.Content, tmp, 0o644); err != nil {
+			return err
 		}
-		if err := store.Place(mut.Content, full, 0o644); err != nil {
-			_ = prev()
-			return nil, "", err
-		}
-		return prev, side, nil
+		return os.Rename(tmp, full)
 	case tree.OpDelete:
-		prev, side, err := stash(full)
-		if err != nil {
-			return nil, "", err
-		}
-		if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
-			_ = prev()
-			return nil, "", err
-		}
-		return prev, side, nil
+		return tx.stash(full)
 	case tree.OpMove:
 		from, err := execenv.ResolvePath(home, mut.From)
 		if err != nil {
-			return nil, "", err
+			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return nil, "", err
-		}
-		// An ignored guest path at the destination is replaced.
-		prev, side, err := stash(full)
-		if err != nil {
-			return nil, "", err
+		if err := tx.stash(full); err != nil {
+			return err
 		}
 		if err := os.Rename(from, full); err != nil {
-			_ = prev()
-			return nil, "", err
+			return err
 		}
-		return func() error {
-			if err := os.Rename(full, from); err != nil {
-				return err
-			}
-			return prev()
-		}, side, nil
+		tx.undos = append(tx.undos, func() error { return os.Rename(full, from) })
+		return nil
 	default:
-		return nop, "", execenv.ErrInvalid
+		return execenv.ErrInvalid
 	}
 }
 
-// stash moves path aside if it exists. side is the stash path to drop on
-// success. undo restores path. A missing path undoes with RemoveAll.
-func stash(path string) (undo func() error, side string, err error) {
-	if _, err := os.Lstat(path); os.IsNotExist(err) {
-		return func() error { return os.RemoveAll(path) }, "", nil
+// stash records the inverse immediately, including for a failing placement.
+func (tx *transaction) stash(name string) error {
+	if _, err := os.Lstat(name); os.IsNotExist(err) {
+		tx.undos = append(tx.undos, func() error { return os.RemoveAll(name) })
+		return nil
 	} else if err != nil {
-		return nil, "", err
+		return err
 	}
-	dir := filepath.Dir(path)
-	tmp, err := os.MkdirTemp(dir, ".execenv-rollback-")
-	if err != nil {
-		return nil, "", err
+	saved := filepath.Join(tx.dir, strconv.Itoa(len(tx.undos)))
+	if err := os.Rename(name, saved); err != nil {
+		return err
 	}
-	saved := filepath.Join(tmp, "entry")
-	if err := os.Rename(path, saved); err != nil {
-		_ = os.Remove(tmp)
-		return nil, "", err
-	}
-	return func() error {
-		if err := os.RemoveAll(path); err != nil {
+	tx.undos = append(tx.undos, func() error {
+		if err := os.RemoveAll(name); err != nil {
 			return err
 		}
-		if err := os.Rename(saved, path); err != nil {
-			return err
-		}
-		return os.Remove(tmp)
-	}, tmp, nil
+		return os.Rename(saved, name)
+	})
+	return nil
 }
 
-// reconcileHome makes home match next, starting from current, what home
-// holds now: paths next does not name are removed, directories made, and
-// files placed unless current already holds the same body. A seeded
-// workspace therefore writes only what differs from its seed.
-func reconcileHome(store *content.Store, home string, current *guesttree.Snapshot, next tree.Snapshot) error {
-	names := make([]string, 0, len(current.Nodes))
-	for name := range current.Nodes {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	removed := ""
-	for _, name := range names {
-		if removed != "" && strings.HasPrefix(name, removed+"/") {
+// reconcile builds one transaction for seed reconciliation. Preserve
+// matching files, and remove a missing directory as a single subtree.
+func reconcile(current *guesttree.Snapshot, next tree.Snapshot) tree.Batch {
+	var batch tree.Batch
+	for _, name := range slices.Sorted(maps.Keys(current.Nodes)) {
+		if _, ok := next[name]; ok {
 			continue
 		}
-		have := current.Nodes[name]
-		want, ok := next[name]
-		if ok && (want.Kind == tree.KindDirectory) == (have.Kind == execenv.ProjectionDirectory) {
+		if parent := path.Dir(name); parent != "." && next[parent].Kind != tree.KindDirectory {
 			continue
 		}
-		full, err := execenv.ResolvePath(home, name)
-		if err != nil {
-			return err
-		}
-		if err := os.RemoveAll(full); err != nil {
-			return err
-		}
-		removed = name
+		batch.Mutations = append(batch.Mutations, tree.Mutation{Op: tree.OpDelete, Path: name})
 	}
-	wanted := make([]string, 0, len(next))
-	for name := range next {
-		wanted = append(wanted, name)
-	}
-	slices.Sort(wanted)
-	for _, name := range wanted {
-		node := next[name]
-		full, err := execenv.ResolvePath(home, name)
-		if err != nil {
-			return err
-		}
-		if node.Kind == tree.KindDirectory {
-			if err := os.MkdirAll(full, 0o755); err != nil {
-				return content.DiskError(err)
+	for _, name := range slices.Sorted(maps.Keys(next)) {
+		want := next[name]
+		if have, ok := current.Nodes[name]; ok {
+			if want.Kind == tree.KindDirectory && have.Kind == execenv.ProjectionDirectory ||
+				want.Kind == tree.KindFile && have.Kind == execenv.ProjectionFile && have.Content == want.Content {
+				continue
 			}
-			continue
 		}
-		if have, ok := current.Nodes[name]; ok && have.Kind == execenv.ProjectionFile && have.Content == node.Content {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return content.DiskError(err)
-		}
-		if err := store.Place(node.Content, full, 0o644); err != nil {
-			return err
-		}
+		batch.Mutations = append(batch.Mutations, tree.Mutation{Op: tree.OpCreate, Kind: want.Kind, Content: want.Content, Path: name})
 	}
-	return nil
+	return batch
 }

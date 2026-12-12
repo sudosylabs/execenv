@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sudosylabs/execenv/internal/hostplatform"
 )
 
 const (
@@ -61,8 +63,16 @@ func (o Options) prepareRuntime(runtimePath, supervisorPath string) (runtimePair
 	if runtimePath == "" && supervisorPath == "" {
 		runtimePath, supervisorPath = o.runtimePath(), o.supervisorPath()
 		if !fileExists(runtimePath) && !fileExists(supervisorPath) {
-			runtimePath, _ = exec.LookPath(runtimeName)
-			supervisorPath, _ = exec.LookPath(supervisorName)
+			runtimePath, _ = hostplatform.LookBinary("", runtimeName)
+			supervisorPath, _ = hostplatform.LookBinary("", supervisorName)
+		}
+	}
+	if runtimePath != "" || supervisorPath != "" {
+		if found, err := hostplatform.LookBinary(runtimePath, runtimeName); err == nil {
+			runtimePath = found
+		}
+		if found, err := hostplatform.LookBinary(supervisorPath, supervisorName); err == nil {
+			supervisorPath = found
 		}
 	}
 	current := runtimePair{runtime: runtimePath, supervisor: supervisorPath}

@@ -4,14 +4,32 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sudosylabs/execenv"
 )
 
+func TestImagesInUseIncludesPendingAndActiveOnce(t *testing.T) {
+	h := &Host{
+		grants: map[execenv.ID]*environment{
+			"running": {spec: execenv.Spec{Image: "active"}},
+		},
+		pending: map[execenv.ID]*ensureCall{
+			"same": {spec: execenv.Spec{Image: "active"}},
+			"new":  {spec: execenv.Spec{Image: "starting"}},
+		},
+	}
+	got := h.ImagesInUse()
+	slices.Sort(got)
+	if !slices.Equal(got, []execenv.Image{"active", "starting"}) {
+		t.Fatalf("images in use = %v", got)
+	}
+}
+
 func TestNewRejectsIncompleteCatalog(t *testing.T) {
 	t.Parallel()
-	_, err := New(Config{
+	_, err := fixtureHost(Config{
 		WorkDir:  t.TempDir(),
 		Capacity: execenv.DefaultGrant.Times(1),
 		Images:   []Image{{ID: "default"}},

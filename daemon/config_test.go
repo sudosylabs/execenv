@@ -119,7 +119,7 @@ func TestLoadIsolatedRejectsMalformedHash(t *testing.T) {
 		"security": "insecure_local",
 		"adapter": "isolated",
 		"work_dir": "/tmp/execenv",
-		"images": [{"id": "default", "kernel": "vmlinux", "path": "rootfs.ext4", "hash": "nope"}],
+		"images": [{"id": "default", "kernel": "vmlinux", "rootfs": "rootfs.ext4", "hash": "nope"}],
 		"capacity": {"cpu_millis": 2000, "memory_bytes": 1073741824, "disk_bytes": 4294967296}
 	}`))
 	if err == nil {
@@ -135,7 +135,7 @@ func TestLoadIsolatedRequiresImageHash(t *testing.T) {
 		"security": "insecure_local",
 		"adapter": "isolated",
 		"work_dir": "/tmp/execenv",
-		"images": [{"id": "default", "kernel": "vmlinux", "path": "rootfs.ext4"}],
+		"images": [{"id": "default", "kernel": "vmlinux", "rootfs": "rootfs.ext4"}],
 		"capacity": {"cpu_millis": 2000, "memory_bytes": 1073741824, "disk_bytes": 4294967296}
 	}`))
 	if err == nil {
@@ -150,7 +150,7 @@ func TestLoadIsolatedRequiresWorkDir(t *testing.T) {
 		"token": "secret",
 		"security": "insecure_local",
 		"adapter": "isolated",
-		"images": [{"id": "default", "kernel": "vmlinux", "path": "rootfs.ext4", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+		"images": [{"id": "default", "kernel": "vmlinux", "rootfs": "rootfs.ext4", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
 		"capacity": {"cpu_millis": 2000, "memory_bytes": 1073741824, "disk_bytes": 4294967296}
 	}`))
 	if err != nil {
@@ -217,7 +217,7 @@ func TestLoadAcceptsRootfsKey(t *testing.T) {
 	}
 }
 
-func TestNewAdapterReadyOmitsUnverifiedImage(t *testing.T) {
+func TestConfiguredCatalogOmitsUnverifiedImage(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	kernel := filepath.Join(dir, "vmlinux")
@@ -247,16 +247,9 @@ func TestNewAdapterReadyOmitsUnverifiedImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := newAdapter(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := host.Ready(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Images) != 1 || report.Images[0] != "default" {
-		t.Fatalf("Ready() Images = %v, want [default]", report.Images)
+	ids := isolated.VerifiedImages(cfg.isolatedConfig().Images)
+	if len(ids) != 1 || ids[0] != "default" {
+		t.Fatalf("verified images = %v", ids)
 	}
 }
 
@@ -331,7 +324,7 @@ func TestSaveRejectsInvalidLeavesFile(t *testing.T) {
 	}
 }
 
-func TestSaveEmitsRootfsNotPath(t *testing.T) {
+func TestLoadRequiresRootfs(t *testing.T) {
 	t.Parallel()
 	path := writeConfig(t, `{
 		"listen": "127.0.0.1:0",
@@ -340,6 +333,22 @@ func TestSaveEmitsRootfsNotPath(t *testing.T) {
 		"adapter": "isolated",
 		"work_dir": "/tmp/execenv",
 		"images": [{"id": "default", "kernel": "vmlinux", "path": "disk.ext4", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+		"capacity": {"cpu_millis": 2000, "memory_bytes": 1073741824, "disk_bytes": 4294967296}
+	}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("missing rootfs accepted")
+	}
+}
+
+func TestSaveEmitsRootfsNotPath(t *testing.T) {
+	t.Parallel()
+	path := writeConfig(t, `{
+		"listen": "127.0.0.1:0",
+		"token": "secret",
+		"security": "insecure_local",
+		"adapter": "isolated",
+		"work_dir": "/tmp/execenv",
+		"images": [{"id": "default", "kernel": "vmlinux", "rootfs": "disk.ext4", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
 		"capacity": {"cpu_millis": 2000, "memory_bytes": 1073741824, "disk_bytes": 4294967296}
 	}`)
 	cfg, err := Load(path)
@@ -404,22 +413,8 @@ func TestAdapterReportsVMIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := newAdapter(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := host.Ready(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Isolation != execenv.IsolationVM {
-		t.Fatalf("Ready().Isolation = %q", report.Isolation)
-	}
-	if !strings.Contains(cfg.redacted(), "isolation=vm") {
-		t.Fatalf("redacted = %q", cfg.redacted())
-	}
-	if err := execenv.RequireIsolated(host); err != nil {
-		t.Fatalf("RequireIsolated(vm) = %v", err)
+	if cfg.isolation() != execenv.IsolationVM || cfg.isolatedConfig().WorkDir != cfg.WorkDir || !strings.Contains(cfg.redacted(), "isolation=vm") {
+		t.Fatal("isolated configuration did not retain host identity")
 	}
 }
 
@@ -434,5 +429,25 @@ func TestLoadJailUIDBase(t *testing.T) {
 		if _, err := Load(writeConfig(t, "{"+base+body+"}")); (err == nil) != ok {
 			t.Errorf("Load(%s) error = %v, want ok=%v", body, err, ok)
 		}
+	}
+}
+
+func TestConfiguredArtifactBudgets(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeConfig(t, `{
+        "listen":"127.0.0.1:0","token":"secret","security":"insecure_local","adapter":"isolated",
+        "capacity":{"cpu_millis":2000,"memory_bytes":1073741824,"disk_bytes":4294967296},
+        "snapshot_bytes":456,"catalog_bytes":123
+    }`))
+	if err != nil || cfg.CatalogBytes != 123 || cfg.isolatedConfig().SnapshotBytes != 456 {
+		t.Fatalf("budget loading: %v", err)
+	}
+	cfg.CatalogBytes = -1
+	if err := cfg.validate(); err == nil {
+		t.Error("accepted a negative catalog budget")
+	}
+	cfg.CatalogBytes, cfg.SnapshotBytes = 0, -1
+	if err := cfg.validate(); err == nil {
+		t.Error("accepted a negative snapshot budget")
 	}
 }

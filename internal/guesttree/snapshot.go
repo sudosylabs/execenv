@@ -14,12 +14,12 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/internal/content"
 	"github.com/sudosylabs/execenv/internal/files"
+	"github.com/sudosylabs/execenv/internal/tree"
 )
 
 type Node struct {
@@ -31,6 +31,12 @@ type Node struct {
 	// stamp is what a file's metadata was when Content was computed, so an
 	// unchanged file is not hashed again.
 	stamp stamp
+}
+
+// Matches reports whether a fresh listing still names this physical node.
+func (n Node) Matches(full string, info os.FileInfo) bool {
+	key, err := physicalIdentity(full, info)
+	return err == nil && key == n.key
 }
 
 // stamp is the metadata that changes whenever a file's bytes may have.
@@ -112,11 +118,18 @@ func (s *Snapshot) node(name string) (Node, bool) {
 // observe leaves ignored paths out; see Observe. Only new or changed files
 // are hashed; nothing is copied.
 func Capture(home string, previous *Snapshot, observe Observe) (*Snapshot, error) {
+	return CaptureForApply(home, previous, observe, nil)
+}
+
+// CaptureForApply checks the complete namespace with the writers stopped.
+// Rehash protected subtrees even when a mapped write left timestamps alone.
+func CaptureForApply(home string, previous *Snapshot, observe Observe, protected tree.Roots) (*Snapshot, error) {
 	c, err := newCapturer(home, previous, observe, map[string]Node{})
 	if err != nil {
 		return nil, err
 	}
 	defer c.root.Close()
+	c.protected = protected
 	if err := c.visit("."); err != nil {
 		return nil, err
 	}
@@ -128,16 +141,30 @@ func Capture(home string, previous *Snapshot, observe Observe) (*Snapshot, error
 // The in-memory indexes are rebuilt from the previous snapshot. A path
 // whose parent previous does not hold, or "." itself, is a whole walk.
 func CaptureDirty(home string, previous *Snapshot, observe Observe, paths []string) (*Snapshot, error) {
+	return CaptureDirtyForApply(home, previous, observe, paths, nil)
+}
+
+// CaptureDirtyForApply also visits every protected subtree, including when
+// the watcher reported nothing. Do not trust cached hashes at those paths.
+func CaptureDirtyForApply(home string, previous *Snapshot, observe Observe, paths []string, protected tree.Roots) (*Snapshot, error) {
 	if previous == nil {
-		return Capture(home, previous, observe)
+		return CaptureForApply(home, previous, observe, protected)
+	}
+	if len(protected) > 0 {
+		paths = slices.Clone(paths)
+		for name := range protected {
+			paths = append(paths, name)
+		}
 	}
 	roots, whole := dirtyRoots(paths)
 	if whole {
-		return Capture(home, previous, observe)
+		return CaptureForApply(home, previous, observe, protected)
 	}
 	nodes := make(map[string]Node, len(previous.Nodes))
+	affected := make(tree.Roots, len(roots))
+	affected.Add(roots...)
 	for name, node := range previous.Nodes {
-		if !underAny(name, roots) {
+		if !affected.Contains(name) {
 			nodes[name] = node
 		}
 	}
@@ -146,7 +173,7 @@ func CaptureDirty(home string, previous *Snapshot, observe Observe, paths []stri
 			if node, ok := nodes[parent]; !ok || node.Kind != execenv.ProjectionDirectory {
 				// A path under a directory it does not hold: the events
 				// that would explain it are not here.
-				return Capture(home, previous, observe)
+				return CaptureForApply(home, previous, observe, protected)
 			}
 		}
 	}
@@ -155,6 +182,7 @@ func CaptureDirty(home string, previous *Snapshot, observe Observe, paths []stri
 		return nil, err
 	}
 	defer c.root.Close()
+	c.protected = protected
 	for _, r := range roots {
 		info, err := c.root.Lstat(r)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -198,22 +226,14 @@ func dirtyRoots(paths []string) (roots []string, whole bool) {
 		clean = append(clean, p)
 	}
 	slices.Sort(clean)
+	covered := make(tree.Roots, len(clean))
 	for _, p := range slices.Compact(clean) {
-		if !underAny(p, roots) {
+		if !covered.Contains(p) {
+			covered.Add(p)
 			roots = append(roots, p)
 		}
 	}
 	return roots, false
-}
-
-// underAny reports whether name is one of roots or below one.
-func underAny(name string, roots []string) bool {
-	for _, r := range roots {
-		if name == r || strings.HasPrefix(name, r+"/") {
-			return true
-		}
-	}
-	return false
 }
 
 // capturer is one capture under way. result starts with the nodes it
@@ -227,6 +247,7 @@ type capturer struct {
 	previousByKey map[physicalKey]Node
 	seen          map[physicalKey]string
 	result        *Snapshot
+	protected     tree.Roots
 }
 
 func newCapturer(home string, previous *Snapshot, observe Observe, kept map[string]Node) (*capturer, error) {
@@ -303,10 +324,10 @@ func (c *capturer) entry(name string) error {
 		return execenv.ErrLagged
 	}
 	key, err := physicalIdentity(filepath.Join(c.home, filepath.FromSlash(name)), info)
-	if err != nil {
-		// A node it cannot name is unsupported (a hard link) unless it is
-		// simply gone.
-		if _, lerr := c.root.Lstat(name); !errors.Is(lerr, fs.ErrNotExist) {
+	if err != nil && !gone(err) {
+		// Preserve a disappearance seen by the identity probe even if
+		// another file has already appeared at this path.
+		if _, lerr := c.root.Lstat(name); !gone(lerr) {
 			return execenv.ErrLagged
 		}
 	}
@@ -329,7 +350,7 @@ func (c *capturer) entry(name string) error {
 		return c.visit(name)
 	}
 	st := stampOf(info)
-	if old, ok := c.previousByKey[key]; ok && old.Kind == kind && old.stamp == st && old.Content.Digest != "" {
+	if old, ok := c.previousByKey[key]; ok && old.Kind == kind && old.stamp == st && old.Content.Digest != "" && !c.protected.Contains(name) {
 		node.Content, node.stamp = old.Content, st
 		c.result.Nodes[name] = node
 		return nil

@@ -66,6 +66,11 @@ func TestManagedRuntimePairStagesBeforeActivation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// Exercise the runtime fetch with a separately supplied daemon.
+			opts.Execenv = filepath.Join(t.TempDir(), "daemon")
+			if err := os.Rename(opts.execenvPath(), opts.Execenv); err != nil {
+				t.Fatal(err)
+			}
 			opts.NoFetch = tc.offline
 			corrupt.Store(tc.badArchive)
 			err := Bootstrap(opts, io.Discard)

@@ -2,6 +2,7 @@ package isolated
 
 import (
 	"context"
+	"time"
 
 	"github.com/sudosylabs/execenv"
 )
@@ -16,7 +17,9 @@ func (e *environment) ObserveProcesses(ctx context.Context, fence execenv.Projec
 		if err != nil {
 			return err
 		}
+		started := time.Now()
 		page, err = client.ObserveProcesses(ctx, after, limit)
+		e.host.metrics.Recorder(started, err)
 		return err
 	})
 	return page, err

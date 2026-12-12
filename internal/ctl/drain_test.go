@@ -17,6 +17,7 @@ import (
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/daemon"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 )
 
@@ -56,10 +57,16 @@ func TestRestartVerdict(t *testing.T) {
 // short enough to bind.
 func liveDaemon(t *testing.T, opts Options) *memory.Host {
 	t.Helper()
-	host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(4)})
+	host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant.Times(4)})
 	if err != nil {
 		t.Fatal(err)
 	}
+	serveOperator(t, opts, host)
+	return host
+}
+
+func serveOperator(t *testing.T, opts Options, host execenv.Host) {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "ec")
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +88,6 @@ func liveDaemon(t *testing.T, opts Options) *memory.Host {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = daemon.ServeOperator(ctx, ln, host) }()
-	return host
 }
 
 // A durable daemon restarts with grants live, but an image its grants run
@@ -203,20 +209,37 @@ func TestRestartRefusedWhenRunningDaemonDoesNotAnswer(t *testing.T) {
 	}
 }
 
+type drainProgress func(string)
+
+func (progress drainProgress) Write(p []byte) (int, error) {
+	progress(string(p))
+	return len(p), nil
+}
+
 // Drain waits for the last grant, after which a restart needs no --force.
 func TestDrainWaitsThenRestartProceeds(t *testing.T) {
 	t.Parallel()
 	opts := bootstrappedWithFixture(t, t.TempDir())
 	host := liveDaemon(t, opts)
 	first, second := occupy(t, host, "first"), occupy(t, host, "second")
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		_ = first.Revoke(context.Background())
-		time.Sleep(50 * time.Millisecond)
-		_ = second.Revoke(context.Background())
-	}()
+	// A poll can legitimately miss a short-lived intermediate count.
+	// Retire each grant only once Drain reports the preceding state.
+	progress := drainProgress(func(line string) {
+		var env execenv.Env
+		switch line {
+		case "state=draining grants=2\n":
+			env = first
+		case "state=draining grants=1\n":
+			env = second
+		default:
+			return
+		}
+		if err := env.Revoke(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
 	var out bytes.Buffer
-	if err := Drain(opts, 5*time.Second, &out); err != nil {
+	if err := Drain(opts, 5*time.Second, io.MultiWriter(&out, progress)); err != nil {
 		t.Fatalf("Drain() error = %v", err)
 	}
 	for _, want := range []string{"state=draining grants=2", "state=draining grants=1", "state=drained grants=0"} {
@@ -313,5 +336,60 @@ func TestBootstrapNamesTheOperatorSocket(t *testing.T) {
 	}
 	if want := filepath.Join(opts.State, "operator.sock"); doc.OperatorSocket != want {
 		t.Fatalf("operator_socket = %q, want %q", doc.OperatorSocket, want)
+	}
+}
+
+type durableHost struct{ *memory.Host }
+
+func (h durableHost) DurableGrants() bool { return true }
+
+func TestRemovalChecksActualDurableGrants(t *testing.T) {
+	t.Parallel()
+	opts := bootstrappedWithFixture(t, t.TempDir())
+	host, err := testhost.New(t, memory.Config{Images: []execenv.Image{"fixture"}, Capacity: execenv.DefaultGrant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveOperator(t, opts, durableHost{host})
+	env, err := host.Ensure(t.Context(), execenv.Spec{ID: "saved", Image: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer env.Revoke(context.Background())
+	opts.Force = true
+	if err := Remove(opts, "fixture", nil); !errors.Is(err, errImageInUse) {
+		t.Fatalf("durable grant removal: %v", err)
+	}
+	if reply, err := opts.operate(daemon.OperatorStatus); err != nil || reply.State != daemon.DrainServing {
+		t.Fatalf("failed removal leaked drain: %+v %v", reply, err)
+	}
+}
+
+func assertMaintenance(t *testing.T, opts Options, host *memory.Host) {
+	t.Helper()
+	if err := Undrain(opts, nil); err == nil {
+		t.Fatal("overlapping undrain succeeded")
+	}
+	if err := Drain(opts, 0, nil); err == nil {
+		t.Fatal("overlapping drain succeeded")
+	}
+	if _, err := opts.operate(daemon.OperatorUndrain); err == nil {
+		t.Fatal("unowned operator undrain succeeded")
+	}
+	if _, err := host.Ensure(t.Context(), execenv.Spec{ID: "late", Image: "default"}); !errors.Is(err, execenv.ErrDraining) {
+		t.Fatalf("admission reopened during publication: %v", err)
+	}
+}
+
+func TestRemovalProtectsAdmissionThroughActivation(t *testing.T) {
+	t.Parallel()
+	opts := bootstrappedWithFixture(t, t.TempDir())
+	host := liveDaemon(t, opts)
+	opts.Reload = func() error { assertMaintenance(t, opts, host); return nil }
+	if err := Remove(opts, "fixture", nil); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := opts.operate(daemon.OperatorStatus); err != nil || reply.State != daemon.DrainServing {
+		t.Fatalf("maintenance leaked: %+v %v", reply, err)
 	}
 }

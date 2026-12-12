@@ -2,7 +2,9 @@ package grants
 
 import (
 	"context"
+	"errors"
 	"io"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -136,5 +138,24 @@ func TestGrantWatchRetainsOriginalEpochAcrossReuse(t *testing.T) {
 				t.Fatalf("new watch = %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestSlowHostWatchHasBoundedBacklog(t *testing.T) {
+	f := &fake{grants: map[execenv.ID]execenv.GrantInfo{}}
+	h := New(f.snap)
+	w := h.WatchHost()
+	defer w.Close()
+	for i := range maxPending + 1 {
+		f.set(execenv.GrantInfo{ID: execenv.ID(strconv.Itoa(i)), Epoch: "new", State: execenv.GrantRunning})
+	}
+	h.compare()
+	if _, err := w.Next(t.Context()); !errors.Is(err, execenv.ErrLagged) {
+		t.Fatalf("lag: %v", err)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.subs) != 0 {
+		t.Fatal("lagged watcher retained")
 	}
 }

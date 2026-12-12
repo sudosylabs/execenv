@@ -100,6 +100,7 @@ func TestRestartKeepsASuspendedGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	execenvtest.CheckClosedGate(t, again, fence, execenv.ErrFrozen)
 	thawed := fence
 	thawed.FenceRevision++
 	if _, err := again.Control(t.Context(), execenv.ControlRequest{Fence: thawed, State: execenv.ControlRunning}); err != nil {

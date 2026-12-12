@@ -3,6 +3,7 @@ package isolated
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
@@ -34,6 +35,9 @@ func (h *Host) recover(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
+	if err := h.links.recover(states); err != nil {
+		return err
+	}
 	adopted := map[execenv.ID]instance{}
 	var keep []machine
 	for id, s := range states {
@@ -41,7 +45,8 @@ func (h *Host) recover(ctx context.Context) (result error) {
 			continue
 		}
 		if inst, err := h.launch.Adopt(ctx, s.Machine); err == nil {
-			if s.Lost || s.Suspended || !s.Receipt.Confirmed || s.Receipt.State == execenv.ControlRevoked ||
+			if s.Lost || s.Restoring || s.Suspended || s.Paused != (s.Receipt.State == execenv.ControlFrozen) ||
+				!s.Receipt.Confirmed || s.Receipt.State == execenv.ControlRevoked ||
 				!preservesNetworkPolicy(s.Spec.Network, s.Machine.Net, h.cfg.Allow) {
 				stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				err := inst.Stop(stopCtx)
@@ -53,6 +58,8 @@ func (h *Host) recover(ctx context.Context) (result error) {
 			}
 			adopted[id] = inst
 			keep = append(keep, s.Machine)
+		} else if !errors.Is(err, execenv.ErrLost) {
+			return err
 		}
 	}
 	if cleaner, ok := h.launch.(staleCleaner); ok {
@@ -72,7 +79,7 @@ func (h *Host) recover(ctx context.Context) (result error) {
 			}
 			continue
 		}
-		if s.Suspended && !s.Lost && s.Receipt.State != execenv.ControlRevoked {
+		if s.Suspended && !s.Restoring && !s.Lost && s.Receipt.State != execenv.ControlRevoked {
 			if err := h.adoptSuspended(s); err != nil {
 				if stateErr := h.tombstone(s); stateErr != nil {
 					return errors.Join(err, stateErr)
@@ -102,12 +109,16 @@ func (h *Host) recover(ctx context.Context) (result error) {
 			}
 		}
 	}
-	for _, env := range h.grants {
+	for _, env := range maps.Clone(h.grants) {
+		client := env.client
 		// Start callbacks after the complete recovery succeeds.
 		if env.timer != nil {
 			wall := env.spec.WallTimeout
 			if wall > 0 {
 				wall = max(wall-time.Since(env.started), time.Nanosecond)
+				if wall == time.Nanosecond {
+					env.control.Expire()
+				}
 			}
 			idle := env.spec.IdleTimeout
 			if env.suspended {
@@ -116,8 +127,8 @@ func (h *Host) recover(ctx context.Context) (result error) {
 			env.timer.Start(wall, idle)
 		}
 		go env.watch()
-		if env.client != nil {
-			go env.watchLink(env.client)
+		if client != nil {
+			go env.watchLink(client)
 		}
 	}
 	return nil
@@ -134,10 +145,11 @@ func (h *Host) tombstone(s grantState) error {
 	if err := clearLostGrant(h.cfg.WorkDir, s.Spec.ID); err != nil {
 		return err
 	}
+	h.links.release(s.Spec.ID)
 	env := &environment{
 		gone:    make(chan struct{}),
 		retired: make(chan struct{}),
-		control: control.Restore(s.Epoch, s.Receipt),
+		control: control.RestoreLost(s.Epoch, s.Receipt),
 		id:      s.Spec.ID,
 		spec:    s.Spec,
 		host:    h,
@@ -149,7 +161,6 @@ func (h *Host) tombstone(s grantState) error {
 	env.procs = procs.New(env.startProcess)
 	env.procs.End(execenv.ErrLost)
 	close(env.gone)
-	_, _ = env.control.Lose(context.Background(), nil, func(execenv.ControlReceipt) error { return nil })
 	h.lost[s.Spec.ID] = env
 	h.lostCount++
 	h.hub.Poke()
@@ -266,6 +277,7 @@ func (h *Host) rememberAdopted(env *environment) {
 		env.public = lifetime.Watch(env, env.timer)
 	}
 	h.grants[env.id] = env
+	env.control.Track(&h.metrics)
 	env.control.OnChange(h.hub.Poke)
 	h.hub.Poke()
 }
@@ -281,10 +293,12 @@ func (e *environment) adoptProcesses(ctx context.Context, client *agent.Client) 
 	manager, deadlines := e.procs, e.suspendedDeadlines
 	e.mu.Unlock()
 	for _, gp := range held {
-		if info, err := manager.Process(gp.Spec.Tag); err == nil && info.PID == gp.Info.PID && info.Started.Equal(gp.Info.Started) {
+		if held, err := manager.AwaitOutput(ctx, gp.Info); err != nil {
+			return err
+		} else if held {
 			continue
 		}
-		b, err := client.Adopt(gp)
+		b, err := client.AdoptContext(ctx, gp)
 		if err != nil {
 			return err
 		}
@@ -292,7 +306,7 @@ func (e *environment) adoptProcesses(ctx context.Context, client *agent.Client) 
 		if saved, ok := deadlines[gp.Spec.Tag]; ok {
 			adopted.Deadlines = &saved
 		}
-		if err := manager.Adopt(adopted, guestProcess{Backend: b, env: e, link: client.Done()}); err != nil {
+		if err := manager.AdoptContext(ctx, adopted, guestProcess{Backend: b, env: e, link: client.Done()}); err != nil {
 			return err
 		}
 	}
@@ -332,7 +346,7 @@ func (e *environment) snapshotState(receipt execenv.ControlReceipt) grantState {
 	s := grantState{
 		Spec: e.spec, BootImage: e.image, Epoch: e.control.Epoch(), Receipt: receipt,
 		Started: e.started, Paused: e.paused, Suspended: e.suspended, Lost: e.lost,
-		LimitsDirty: e.limitsDirty,
+		LimitsDirty: e.limitsDirty, Subnet: e.host.links.lease(e.id),
 	}
 	if e.inst != nil {
 		s.Machine = e.inst.Machine()

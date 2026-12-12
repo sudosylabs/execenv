@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,8 +14,22 @@ import (
 	execenvv1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
 )
 
-// ChunkSize bounds one message of file content or terminal output.
-const ChunkSize = 64 << 10
+// HeaderError preserves receive failures when the first client message is
+// missing or malformed. Never send the transport's original text to a peer.
+func HeaderError(err error) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeResourceExhausted:
+		return Error(execenv.ErrTooLarge)
+	case connect.CodeCanceled:
+		return Error(context.Canceled)
+	case connect.CodeDeadlineExceeded:
+		return Error(context.DeadlineExceeded)
+	}
+	if err == nil {
+		return Error(execenv.ErrInvalid)
+	}
+	return Error(err)
+}
 
 // ChunkReader turns a stream of chunks into an io.Reader. next returns the
 // next chunk, or false and why the stream ended (nil at its clean end).
@@ -56,6 +71,17 @@ func (r *ChunkReader) Read(p []byte) (int, error) {
 			return 0, r.err
 		}
 		chunk, ok, err := r.Next()
+		if connect.CodeOf(err) == connect.CodeResourceExhausted {
+			err = execenv.ErrTooLarge
+		}
+		if ok && len(chunk) > ChunkSize {
+			err = execenv.ErrTooLarge
+			ok = false
+		}
+		if ok && len(chunk) == 0 {
+			err = execenv.ErrInvalid
+			ok = false
+		}
 		if !ok {
 			if err == nil {
 				err = io.EOF
@@ -72,6 +98,9 @@ func (r *ChunkReader) Read(p []byte) (int, error) {
 
 // Pump sends r in ChunkSize messages until it ends.
 func Pump(r io.Reader, send func([]byte) error) error {
+	if r == nil {
+		return execenv.ErrInvalid
+	}
 	buf := make([]byte, ChunkSize)
 	for {
 		n, err := r.Read(buf)
@@ -111,6 +140,10 @@ func (r *StreamReader) Read(p []byte) (int, error) {
 			continue
 		}
 		r.pending = r.Stream.Msg().GetData()
+		if len(r.pending) > ChunkSize {
+			r.pending = nil
+			r.err = execenv.ErrTooLarge
+		}
 	}
 	n := copy(p, r.pending)
 	r.pending = r.pending[n:]
@@ -131,6 +164,11 @@ func (r *StreamReader) Prime() error {
 		return nil
 	}
 	r.pending = r.Stream.Msg().GetData()
+	if len(r.pending) > ChunkSize {
+		r.pending = nil
+		r.err = execenv.ErrTooLarge
+		return r.err
+	}
 	return nil
 }
 
@@ -201,6 +239,10 @@ func (r *ContentReader) fill() error {
 			continue
 		}
 		data := r.stream.Msg().GetData()
+		if len(data) > ChunkSize {
+			r.err = execenv.ErrTooLarge
+			continue
+		}
 		r.size += int64(len(data))
 		if r.size > r.ref.Size {
 			r.err = execenv.ErrUnavailable

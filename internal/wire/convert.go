@@ -71,6 +71,23 @@ func ReportTo(r execenv.Report) *execenvv1.Report {
 		DiskBytes:   capacityTo(r.DiskBytes),
 		Defaults:    ResourcesTo(r.Defaults),
 		GrantMax:    ResourcesTo(r.GrantMax),
+		Operations: &execenvv1.OperationalStats{
+			Transitions:            r.Operations.Transitions,
+			UnconfirmedTransitions: r.Operations.UnconfirmedTransitions,
+			TransitionNanos:        r.Operations.TransitionNanos,
+			CleanupAttempts:        r.Operations.CleanupAttempts,
+			CleanupRetries:         r.Operations.CleanupRetries,
+			CleanupFailures:        r.Operations.CleanupFailures,
+			CleanupNanos:           r.Operations.CleanupNanos,
+			CapacityRefusals:       r.Operations.CapacityRefusals,
+			RefusedAdmissionNanos:  r.Operations.RefusedAdmissionNanos,
+			RecorderReadFailures:   r.Operations.RecorderReadFailures,
+			RecorderReadNanos:      r.Operations.RecorderReadNanos,
+			ObservationScans:       r.Operations.ObservationScans,
+			ObservationScanNanos:   r.Operations.ObservationScanNanos,
+			PendingObservations:    r.Operations.PendingObservations,
+			UnconfirmedGrants:      r.Operations.UnconfirmedGrants,
+		},
 	}
 	for _, image := range r.Images {
 		out.Images = append(out.Images, string(image))
@@ -97,6 +114,23 @@ func ReportFrom(r *execenvv1.Report) execenv.Report {
 		DiskBytes:   capacityFrom(r.GetDiskBytes()),
 		Defaults:    ResourcesFrom(r.GetDefaults()),
 		GrantMax:    ResourcesFrom(r.GetGrantMax()),
+		Operations: execenv.OperationalStats{
+			Transitions:            r.GetOperations().GetTransitions(),
+			UnconfirmedTransitions: r.GetOperations().GetUnconfirmedTransitions(),
+			TransitionNanos:        r.GetOperations().GetTransitionNanos(),
+			CleanupAttempts:        r.GetOperations().GetCleanupAttempts(),
+			CleanupRetries:         r.GetOperations().GetCleanupRetries(),
+			CleanupFailures:        r.GetOperations().GetCleanupFailures(),
+			CleanupNanos:           r.GetOperations().GetCleanupNanos(),
+			CapacityRefusals:       r.GetOperations().GetCapacityRefusals(),
+			RefusedAdmissionNanos:  r.GetOperations().GetRefusedAdmissionNanos(),
+			RecorderReadFailures:   r.GetOperations().GetRecorderReadFailures(),
+			RecorderReadNanos:      r.GetOperations().GetRecorderReadNanos(),
+			ObservationScans:       r.GetOperations().GetObservationScans(),
+			ObservationScanNanos:   r.GetOperations().GetObservationScanNanos(),
+			PendingObservations:    r.GetOperations().GetPendingObservations(),
+			UnconfirmedGrants:      r.GetOperations().GetUnconfirmedGrants(),
+		},
 	}
 	for _, image := range r.GetImages() {
 		out.Images = append(out.Images, execenv.Image(image))
@@ -225,6 +259,9 @@ func SpecTo(s execenv.Spec) *execenvv1.Spec {
 
 // SpecFrom reports false for an enum outside the schema.
 func SpecFrom(s *execenvv1.Spec) (execenv.Spec, bool) {
+	if s == nil {
+		return execenv.Spec{}, false
+	}
 	network, ok := NetworkFrom(s.GetNetwork())
 	out := execenv.Spec{
 		ID:        execenv.ID(s.GetId()),

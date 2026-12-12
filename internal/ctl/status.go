@@ -1,11 +1,12 @@
 package ctl
 
 import (
+	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/hostplatform"
 )
 
 // Status reports isolation device usability, unit state, the daemon's drain
@@ -31,14 +32,37 @@ func Status(opts Options, stdout io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "cgroup_v2=%s\n", cgroups)
 		mkfs := "missing"
-		if doc.Mkfs != "" && executable(doc.Mkfs) {
-			mkfs = "ok"
-		} else if _, err := exec.LookPath(mkfsName); err == nil {
+		opts.Mkfs = doc.Mkfs
+		if _, err := findMkfs(opts); err == nil {
 			mkfs = "ok"
 		}
 		fmt.Fprintf(stdout, "mkfs=%s\n", mkfs)
+		for _, check := range []struct{ label, path, fallback string }{
+			{"runtime", doc.Runtime, runtimeName}, {"supervisor", doc.Supervisor, supervisorName},
+		} {
+			state := "missing"
+			if _, err := hostplatform.LookBinary(check.path, check.fallback); err == nil {
+				state = "executable"
+			}
+			fmt.Fprintf(stdout, "%s=%s\n", check.label, state)
+		}
 		fmt.Fprintf(stdout, "unit=%s\n", unit)
 		fmt.Fprintln(stdout, daemonSummary(opts))
+		selected, err := opts.installedRelease()
+		if errors.Is(err, errNoInstallation) {
+			selected = "none"
+		} else if err != nil {
+			selected = "invalid"
+		}
+		fmt.Fprintf(stdout, "generation=%s\n", selected)
+		pending, err := hostplatform.ReadMaintenance(opts.configPath())
+		phase := pending.Phase
+		if err != nil {
+			phase = "invalid"
+		} else if phase == "" {
+			phase = "none"
+		}
+		fmt.Fprintf(stdout, "maintenance=%s\n", phase)
 		fmt.Fprintf(stdout, "installed=%s\n", joinIDs(installedIDs(opts)))
 		fmt.Fprintf(stdout, "release=%s\n", stampRelease())
 	}
@@ -53,10 +77,8 @@ func stampRelease() string {
 }
 
 func unitState(opts Options) string {
-	if _, err := exec.LookPath("systemctl"); err == nil {
-		if err := exec.Command("systemctl", "is-active", "--quiet", unitName).Run(); err == nil {
-			return "active"
-		}
+	if opts.unitActive() {
+		return "active"
 	}
 	if fileExists(opts.unitPath()) {
 		return "inactive"

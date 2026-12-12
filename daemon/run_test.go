@@ -11,6 +11,7 @@ import (
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/execenvtest"
+	"github.com/sudosylabs/execenv/internal/testhost"
 	"github.com/sudosylabs/execenv/memory"
 	"github.com/sudosylabs/execenv/remote"
 )
@@ -76,7 +77,7 @@ func TestLoadTLSRefusesMemory(t *testing.T) {
 
 func TestServeTLSRefusesMemory(t *testing.T) {
 	t.Parallel()
-	inner, err := memory.New(memory.Config{Images: []execenv.Image{"default"}})
+	inner, err := testhost.New(t, memory.Config{Images: []execenv.Image{"default"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,24 +200,30 @@ func listenAndRun(t *testing.T, cfg Config) (string, error) {
 func listenAndRunLogger(t *testing.T, cfg Config, logger *slog.Logger) (string, error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	// Bind first so the test knows the real port when listen is :0.
 	// Run() also listens; we use a wrapper that reports the address.
-	addr, err := start(ctx, cfg, logger)
+	addr, err := start(t, ctx, cfg, logger)
+	t.Cleanup(cancel)
 	return addr, err
 }
 
-func start(ctx context.Context, cfg Config, logger *slog.Logger) (string, error) {
+func start(t *testing.T, ctx context.Context, cfg Config, logger *slog.Logger) (string, error) {
 	inner, err := newAdapter(cfg)
 	if err != nil {
 		return "", err
+	}
+	if dev, ok := inner.(*memory.Host); ok {
+		t.Cleanup(func() { _ = dev.Close() })
 	}
 	ln, err := netListen(cfg.Listen)
 	if err != nil {
 		return "", err
 	}
 	addr := ln.Addr().String()
+	done := make(chan struct{})
+	t.Cleanup(func() { <-done })
 	go func() {
+		defer close(done)
 		_ = serveListener(ctx, ln, inner, cfg, logger)
 	}()
 	return addr, nil

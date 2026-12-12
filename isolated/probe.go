@@ -2,8 +2,6 @@ package isolated
 
 import (
 	"errors"
-	"os/exec"
-	"path/filepath"
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/internal/hostplatform"
@@ -48,13 +46,5 @@ func probePlatform(cfg Config) error {
 }
 
 func lookBinary(configured, fallback string) (string, error) {
-	name := configured
-	if name == "" {
-		name = fallback
-	}
-	found, err := exec.LookPath(name)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Abs(found)
+	return hostplatform.LookBinary(configured, fallback)
 }

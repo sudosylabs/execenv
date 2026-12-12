@@ -14,12 +14,6 @@ import (
 	"github.com/sudosylabs/execenv/internal/wire"
 )
 
-// FeatureProcess is a host that runs processes by tag.
-const FeatureProcess = "process"
-
-// FeatureScreen is a host that reads a terminal process's screen.
-const FeatureScreen = "screen"
-
 // Host side. Every call is stateless: a process lives on the host, not on
 // the connection that started it, and an attachment is one stream.
 
@@ -116,6 +110,9 @@ func (h *server) WriteInput(ctx context.Context, req *connect.Request[execenvv1.
 	if err != nil {
 		return nil, wire.Error(err)
 	}
+	if len(req.Msg.GetData()) > wire.MaxInput {
+		return nil, wire.Error(execenv.ErrTooLarge)
+	}
 	written, err := env.WriteInput(ctx, fence, req.Msg.GetTag(), req.Msg.GetOffset(), req.Msg.GetData())
 	if err != nil {
 		// Keep any accepted bytes attributable even when the write failed.
@@ -144,7 +141,7 @@ func (h *server) ResizeProcess(ctx context.Context, req *connect.Request[execenv
 		return nil, wire.Error(err)
 	}
 	window, ok := wire.WindowFrom(req.Msg.GetWindow())
-	if !ok {
+	if !ok || execenv.ValidateWindow(window) != nil {
 		return nil, wire.Error(execenv.ErrInvalid)
 	}
 	if err := env.Resize(ctx, fence, req.Msg.GetTag(), window); err != nil {
@@ -235,35 +232,36 @@ func (e *remoteEnv) AttachProcess(ctx context.Context, tag string, from map[exec
 	if err := e.alive(); err != nil {
 		return nil, err
 	}
+	// Bind both response headers and the initial acknowledgement to the
+	// caller's deadline. A successful attachment then lives on the client.
+	openCtx, finish := e.client.call(ctx)
+	defer finish()
 	sctx, cancel := context.WithCancel(e.client.ctx)
+	stop := context.AfterFunc(openCtx, cancel)
 	stream, err := e.client.procs.AttachProcess(sctx, connect.NewRequest(&execenvv1.AttachProcessRequest{GrantId: string(e.id), Epoch: e.epoch, Tag: tag, From: wire.OffsetsTo(from)}))
-	if err != nil {
-		cancel()
-		return nil, wire.HostError("attach", err)
-	}
-	// The host attaches, or refuses, before AttachProcess returns.
-	attached := make(chan error, 1)
-	go func() {
+	if err == nil {
 		if !stream.Receive() {
-			attached <- wire.HostError("attach", stream.Err())
-			return
+			err = stream.Err()
+			if err == nil {
+				err = execenv.ErrUnavailable
+			}
+		} else if stream.Msg().GetKind() != execenvv1.OutputKind_OUTPUT_KIND_ATTACHED {
+			err = execenv.ErrUnavailable
 		}
-		if stream.Msg().GetKind() != execenvv1.OutputKind_OUTPUT_KIND_ATTACHED {
-			attached <- execenv.Error("attach", execenv.ErrUnavailable)
-			return
-		}
-		attached <- nil
-	}()
-	select {
-	case err = <-attached:
-	case <-ctx.Done():
-		cancel()
-		<-attached
-		err = ctx.Err()
+	}
+	stop()
+	if openCtx.Err() != nil {
+		err = openCtx.Err()
 	}
 	if err != nil {
 		cancel()
-		return nil, err
+		if stream != nil {
+			_ = stream.Close()
+		}
+		if errors.Is(err, execenv.ErrUnavailable) || openCtx.Err() != nil {
+			return nil, err
+		}
+		return nil, wire.HostError("attach", err)
 	}
 	a := &remoteAttachment{env: e, stream: stream, ctx: sctx, cancel: cancel, events: make(chan attachEvent, 1)}
 	e.mu.Lock()
@@ -428,6 +426,31 @@ func (e *remoteEnv) WriteInput(ctx context.Context, fence execenv.ProjectionFenc
 	}
 	ctx, cancel := e.client.call(ctx)
 	defer cancel()
+	var total execenv.InputWrite
+	for {
+		n := min(len(data), wire.MaxInput)
+		r, err := e.writePart(ctx, fence, tag, offset, data[:n])
+		if total.From == total.To {
+			total = r
+		} else if total.To == r.From {
+			total.To = r.To
+		} else if err == nil {
+			return total, execenv.ErrConflict
+		}
+		if err != nil || n == len(data) {
+			return total, err
+		}
+		if r.To < offset || r.To-offset < uint64(n) {
+			return total, execenv.ErrUnavailable
+		}
+		data = data[min(uint64(len(data)), r.To-offset):]
+		offset = r.To
+		if len(data) == 0 {
+			return total, nil
+		}
+	}
+}
+func (e *remoteEnv) writePart(ctx context.Context, fence execenv.ProjectionFence, tag string, offset uint64, data []byte) (execenv.InputWrite, error) {
 	resp, err := e.client.procs.WriteInput(ctx, connect.NewRequest(&execenvv1.WriteInputRequest{Fence: wire.FenceTo(fence), Tag: tag, Offset: offset, Data: data}))
 	if err != nil {
 		var cerr *connect.Error
@@ -453,6 +476,9 @@ func (e *remoteEnv) CloseInput(ctx context.Context, fence execenv.ProjectionFenc
 
 func (e *remoteEnv) Resize(ctx context.Context, fence execenv.ProjectionFence, tag string, w execenv.Window) error {
 	if err := e.guard(fence); err != nil {
+		return err
+	}
+	if err := execenv.ValidateWindow(w); err != nil {
 		return err
 	}
 	ctx, cancel := e.client.call(ctx)

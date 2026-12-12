@@ -18,10 +18,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/daemon"
+	"github.com/sudosylabs/execenv/internal/hostplatform"
+	"github.com/sudosylabs/execenv/internal/testhost"
+	"github.com/sudosylabs/execenv/memory"
 	"github.com/sudosylabs/execenv/remote"
 )
 
@@ -261,6 +266,8 @@ func testOpts(t *testing.T, root string) Options {
 	if err := os.MkdirAll(bindir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	manager := filepath.Join(root, "fixture-manager")
+	mustWrite(t, manager, linuxAMD64ELF("initial manager"), 0o755)
 	execenvBin := filepath.Join(bindir, "execenv")
 	for _, name := range []string{"execenv", runtimeName, supervisorName, mkfsName} {
 		body := []byte("#!/bin/sh\n")
@@ -286,6 +293,7 @@ func testOpts(t *testing.T, root string) Options {
 		Listen:   "127.0.0.1:8443",
 		Capacity: daemon.Resources{CPUMillis: 8000, MemoryBytes: 4 << 30, DiskBytes: 16 << 30},
 		Execenv:  execenvBin,
+		Manager:  manager,
 		Mkfs:     filepath.Join(bindir, mkfsName),
 		NoStart:  true,
 		NoFetch:  true,
@@ -383,49 +391,79 @@ func TestBootstrapKeepsCertificateOnlyMode(t *testing.T) {
 			t.Fatal("bootstrap changed TLS key material")
 		}
 	}
-	verifyCertificateOnlyDaemon(t, cfg, clientCert)
+	installed, err := daemon.Load(opts.configPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyCertificateOnlyDaemon(t, installed, clientCert)
+}
+
+// The TLS fixture needs the production credential selection and remote
+// wire, without a machine lock or real monitor and network recovery.
+type certificateFixtureHost struct{ execenv.Host }
+
+func (certificateFixtureHost) Capabilities() execenv.Capabilities {
+	return execenv.Capabilities{Isolated: true}
 }
 
 func verifyCertificateOnlyDaemon(t *testing.T, cfg daemon.Config, cert tls.Certificate) {
 	t.Helper()
+	serverTLS, err := hostplatform.ServerTLS(cfg.TLSCert, cfg.TLSKey, cfg.TLSClientCA, cfg.Token != "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serverTLS.ClientAuth != tls.RequireAndVerifyClientCert {
+		t.Fatal("server does not require client certificates")
+	}
+	host, err := testhost.New(t, memory.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Listen = ln.Addr().String()
-	_ = ln.Close()
-	cfg.OperatorSocket = ""
+	defer ln.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- daemon.Run(ctx, cfg, nil) }()
-	defer func() { cancel(); <-done }()
+	go func() {
+		done <- remote.Serve(ctx, ln, certificateFixtureHost{host}, remote.ServerConfig{
+			Security: remote.SecurityTLS, TLS: serverTLS, Token: []byte(cfg.Token),
+		})
+	}()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("certificate-only listener: %v", err)
+		}
+	}()
 	roots := x509.NewCertPool()
 	pemBytes, err := os.ReadFile(cfg.TLSCert)
 	if err != nil || !roots.AppendCertsFromPEM(pemBytes) {
 		t.Fatal("invalid bootstrap TLS certificate")
 	}
-	for {
-		conn, err := net.DialTimeout("tcp", cfg.Listen, 100*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("certificate-only daemon did not listen")
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
 	rcfg := remote.Config{
-		Address: cfg.Listen, Security: remote.SecurityTLS, Timeout: time.Second,
-		TLS: &tls.Config{ServerName: "execenv", RootCAs: roots, MinVersion: tls.VersionTLS13},
+		Address: ln.Addr().String(), Security: remote.SecurityTLS, Timeout: time.Second,
+		TLS: &tls.Config{ServerName: "execenv", RootCAs: roots, MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}},
 	}
-	if rejected, err := remote.New(rcfg); err == nil {
+	// With no credential source, New refuses locally before dialing.
+	// Offer a callback that responds to the server's certificate request
+	// with an empty chain so this assertion exercises the TLS handshake.
+	anonymous := rcfg
+	anonymous.TLS = rcfg.TLS.Clone()
+	anonymous.TLS.Certificates = nil
+	var requested atomic.Bool
+	anonymous.TLS.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		requested.Store(true)
+		return &tls.Certificate{}, nil
+	}
+	if rejected, err := remote.New(anonymous); err == nil {
 		_ = rejected.Close()
 		t.Fatal("daemon accepted a connection without a verified client certificate")
 	}
-	rcfg.TLS.Certificates = []tls.Certificate{cert}
+	if !requested.Load() {
+		t.Fatal("anonymous client did not reach certificate authentication")
+	}
 	client, err := remote.New(rcfg)
 	if err != nil {
 		t.Fatalf("verified client failed authentication: %v", err)
@@ -511,5 +549,287 @@ func TestBootstrapFetchesVerifiedDaemon(t *testing.T) {
 				t.Fatalf("repeat bootstrap required the release fixture: %v", err)
 			}
 		})
+	}
+}
+
+func TestBootstrapKeepsOperatorPathsAndBinding(t *testing.T) {
+	t.Parallel()
+	opts := testOpts(t, t.TempDir())
+	opts.Insecure = false
+	opts.Listen = "127.0.0.2:8444"
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := daemon.Load(opts.configPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.OperatorSocket = filepath.Join(opts.Sysconf, "management.sock")
+	before.WorkDir = filepath.Join(opts.State, "private-grants")
+	if err := daemon.Save(opts.configPath(), before); err != nil {
+		t.Fatal(err)
+	}
+	opts.Listen, opts.State, opts.Device, opts.Mkfs = "", "", "", ""
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := daemon.Load(opts.configPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Listen != after.Listen || before.WorkDir != after.WorkDir || before.OperatorSocket != after.OperatorSocket ||
+		before.Device != after.Device || before.Mkfs != after.Mkfs || before.Token != after.Token {
+		t.Error("bootstrap silently changed an existing host setting")
+	}
+	opts.Listen = "127.0.0.3:8444"
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	if doc, err := daemon.Load(opts.configPath()); err != nil || doc.Listen != opts.Listen {
+		t.Fatal("explicit listener change failed")
+	}
+	opts.State = t.TempDir()
+	if err := Bootstrap(opts, nil); err == nil || !strings.Contains(err.Error(), "offline") {
+		t.Fatalf("state change = %v", err)
+	}
+	opts.State = ""
+	if err := os.Remove(before.TLSKey); err != nil {
+		t.Fatal(err)
+	}
+	opts.Insecure = true
+	if err := Bootstrap(opts, nil); err == nil || fileExists(before.TLSKey) {
+		t.Fatal("bootstrap replaced missing TLS credentials")
+	}
+}
+
+func TestMkfsPreflightAndStatusUseConfiguredFormatter(t *testing.T) {
+	opts := testOpts(t, t.TempDir())
+	t.Setenv("PATH", opts.binDir())
+	opts.Mkfs = filepath.Join(opts.binDir(), "missing")
+	if err := Bootstrap(opts, nil); err == nil {
+		t.Fatal("bootstrap accepted a broken explicit formatter")
+	}
+	if _, err := os.Stat(opts.Sysconf); !os.IsNotExist(err) {
+		t.Fatal("preflight wrote a lock or config directory")
+	}
+	opts.Mkfs = mkfsName
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := daemon.Load(opts.configPath())
+	if err != nil || doc.Mkfs != filepath.Join(opts.binDir(), mkfsName) {
+		t.Fatal("configured command was not resolved on PATH")
+	}
+	doc.Mkfs = filepath.Join(opts.binDir(), "missing")
+	if err := daemon.Save(opts.configPath(), doc); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Status(opts, &out); err != nil || !strings.Contains(out.String(), "mkfs=missing") {
+		t.Fatalf("status ignored a broken configured formatter: %v, %s", err, out.String())
+	}
+}
+
+func TestBootstrapSetupFailureCanRetryBeforeStartingTheUnit(t *testing.T) {
+	opts := testOpts(t, t.TempDir())
+	opts.NoStart = false
+	t.Setenv("PATH", opts.binDir())
+	mustWrite(t, filepath.Join(opts.binDir(), "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	if err := os.MkdirAll(opts.unitPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Bootstrap(opts, nil); err == nil {
+		t.Fatal("invalid unit destination accepted")
+	}
+	if err := opts.requireIdle(); err != nil {
+		t.Fatal("incomplete bootstrap requires activation of a missing unit")
+	}
+	if err := os.Remove(opts.unitPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := Bootstrap(opts, nil); err == nil || !strings.Contains(err.Error(), "daemon-reload") {
+		t.Fatalf("fake supervisor failure: %v", err)
+	}
+	if err := Upgrade(opts, nil); err == nil || !strings.Contains(err.Error(), "daemon-reload") {
+		t.Fatalf("replay did not retry unit registration: %v", err)
+	}
+}
+
+func TestBootstrapKeepsLabSecurityUntilExplicitlyUpgraded(t *testing.T) {
+	t.Parallel()
+	opts := testOpts(t, t.TempDir())
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	opts.Insecure = false
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	lab, err := loadHost(opts.configPath())
+	if err != nil || lab.Security != securityLocal {
+		t.Fatal("omitted authentication option changed lab mode")
+	}
+	opts.EnableTLS = true
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadHost(opts.configPath())
+	if err != nil || cfg.Security != securityTLS || cfg.Token != lab.Token {
+		t.Fatal("explicit TLS enablement failed")
+	}
+	dir := t.TempDir()
+	cert, key := filepath.Join(dir, "external.crt"), filepath.Join(dir, "external.key")
+	if err := os.Rename(cfg.TLSCert, cert); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(cfg.TLSKey, key); err != nil {
+		t.Fatal(err)
+	}
+	cfg.TLSCert, cfg.TLSKey = cert, key
+	if err := daemon.Save(opts.configPath(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	opts.EnableTLS = false
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := loadHost(opts.configPath())
+	if err != nil || after.TLSCert != cert || after.TLSKey != key {
+		t.Fatal("bootstrap replaced external certificate paths")
+	}
+}
+
+func TestFirstBootstrapVerifiesExistingDaemon(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		matches, explicit bool
+	}{
+		{"matching", true, false},
+		{"mismatched", false, false},
+		{"explicit front path", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := testOpts(t, t.TempDir())
+			opts.NoFetch = false
+			if !tc.explicit {
+				opts.Execenv = ""
+			}
+			path := opts.execenvPath()
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := linuxAMD64ELF("another release")
+			if tc.matches {
+				want = original
+			}
+			manifest := checksumFile(map[string][]byte{execenvName: want})
+			opts.ManifestSHA256 = hashBytes(manifest)
+			var manifests, downloads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/SHA256SUMS":
+					manifests.Add(1)
+					_, _ = w.Write(manifest)
+				case "/execenv":
+					downloads.Add(1)
+					_, _ = w.Write(want)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			opts.ReleaseURL = srv.URL
+			err = Bootstrap(opts, io.Discard)
+			if !tc.matches {
+				if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "checksum") {
+					t.Fatalf("unverified daemon: %v", err)
+				}
+				if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || !fileMatches(path, hashBytes(original)) || fileExists(opts.configPath()) {
+					t.Fatal("mismatched daemon replaced or activated")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := opts.installedRelease(); err != nil || !fileMatches(path, hashBytes(want)) {
+					t.Fatalf("matching daemon not selected: %v", err)
+				}
+			}
+			if manifests.Load() != 1 || downloads.Load() != 0 {
+				t.Fatalf("manifest requests %d, downloads %d", manifests.Load(), downloads.Load())
+			}
+		})
+	}
+}
+
+func TestOfflineBootstrapValidatesInstalledDaemon(t *testing.T) {
+	opts := testOpts(t, t.TempDir())
+	opts.Execenv = ""
+	path := opts.execenvPath()
+	body := linuxAMD64ELF("local")
+	binary.LittleEndian.PutUint16(body[18:20], elfMachineARM)
+	mustWrite(t, path, body, 0755)
+	err := Bootstrap(opts, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "offline") || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "amd64") {
+		t.Fatalf("unsupported offline daemon: %v", err)
+	}
+	if !fileMatches(path, hashBytes(body)) || fileExists(opts.configPath()) {
+		t.Fatal("failed bootstrap changed installation")
+	}
+	mustWrite(t, path, linuxAMD64ELF("local"), 0755)
+	if err := Bootstrap(opts, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBootstrapPreservesOperatorFiles(t *testing.T) {
+	for _, which := range []string{"manager", "daemon", "manager symlink", "selector"} {
+		t.Run(which, func(t *testing.T) {
+			opts := testOpts(t, t.TempDir())
+			path := filepath.Join(opts.binDir(), "execenvctl")
+			body := linuxAMD64ELF("operator tool")
+			switch which {
+			case "daemon":
+				path = opts.execenvPath()
+				opts.Execenv = filepath.Join(t.TempDir(), "explicit")
+				mustWrite(t, opts.Execenv, linuxAMD64ELF("local"), 0755)
+			case "selector":
+				if err := os.MkdirAll(opts.releaseDir(), 0755); err != nil {
+					t.Fatal(err)
+				}
+				path = filepath.Join(opts.releaseDir(), "current")
+			}
+			if which == "manager symlink" {
+				src := filepath.Join(t.TempDir(), "operator")
+				mustWrite(t, src, body, 0755)
+				if err := os.Symlink(src, path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				mustWrite(t, path, body, 0755)
+			}
+			if err := Bootstrap(opts, io.Discard); err == nil || !strings.Contains(err.Error(), path) {
+				t.Fatalf("expected refusal naming %q: %v", path, err)
+			}
+			if !fileMatches(path, hashBytes(body)) || fileExists(opts.configPath()) {
+				t.Fatal("operator file replaced or configuration published")
+			}
+		})
+	}
+}
+
+func TestBootstrapAcceptsRunningManagerAtInstallPath(t *testing.T) {
+	opts := testOpts(t, t.TempDir())
+	path := filepath.Join(opts.binDir(), "execenvctl")
+	if err := os.Rename(opts.Manager, path); err != nil {
+		t.Fatal(err)
+	}
+	opts.Manager = path
+	if err := Bootstrap(opts, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := opts.installedRelease(); err != nil {
+		t.Fatal(err)
 	}
 }

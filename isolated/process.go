@@ -51,6 +51,7 @@ type processInstance struct {
 	// release runs in reverse order once the monitor has been reaped. A
 	// failed step is retried by the next Stop.
 	release []func() error
+	signal  func(context.Context, int, uint64, bool) error // injected before launch in monitor tests
 }
 
 func (p *processInstance) Connect(ctx context.Context) (net.Conn, error) {
@@ -291,12 +292,19 @@ func (l *processLauncher) Start(ctx context.Context, req startRequest) (instance
 // Adopt takes over a machine a previous host started. It is the same
 // machine only if its pid still runs with the start time recorded.
 func (l *processLauncher) Adopt(_ context.Context, m machine) (instance, error) {
-	if start, ok := procStart(m.PID); !ok || start != m.Start || m.PID <= 0 {
+	if m.PID <= 0 || m.Start == 0 {
+		return nil, execenv.ErrLost
+	}
+	start, err := processStart(m.PID)
+	if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return nil, errors.Join(execenv.ErrUnavailable, err)
+	}
+	if err != nil || start != m.Start {
 		return nil, execenv.ErrLost
 	}
 	att, err := m.Net.attach()
 	if err != nil {
-		return nil, execenv.ErrLost
+		return nil, errors.Join(execenv.ErrUnavailable, err)
 	}
 	l.uids.claim(m.UID)
 	release := []func() error{
@@ -369,12 +377,36 @@ func (l *processLauncher) cleanStale(keep []machine) error {
 // crashed guest.
 func (p *processInstance) Done() <-chan struct{} { return p.done }
 
+func (p *processInstance) signalMonitor(ctx context.Context, stop bool) error {
+	send := p.signal
+	if send == nil {
+		send = signalProcess
+	}
+	return send(ctx, p.pid, p.start, stop)
+}
+
+// Freeze the virtual CPUs before stopping the monitor. Snapshot creation
+// can then continue the monitor without restarting any workload.
 func (p *processInstance) Pause(ctx context.Context) error {
-	return signalProcess(ctx, p.pid, p.start, true)
+	m := newMonitor(p.api)
+	defer m.close()
+	// A previous attempt may already have signal-stopped the monitor.
+	err := p.signalMonitor(ctx, false)
+	if err == nil {
+		err = m.pauseMachine(ctx)
+	}
+	cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return errors.Join(err, p.signalMonitor(cleanup, true))
 }
 
 func (p *processInstance) Resume(ctx context.Context) error {
-	return signalProcess(ctx, p.pid, p.start, false)
+	if err := p.signalMonitor(ctx, false); err != nil {
+		return err
+	}
+	m := newMonitor(p.api)
+	defer m.close()
+	return m.resumeMachine(ctx)
 }
 
 func (p *processInstance) Stop(ctx context.Context) error {

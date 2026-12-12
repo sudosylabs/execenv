@@ -47,7 +47,7 @@ func TestNewCleansStaleGrantsAndLocksWorkDir(t *testing.T) {
 	}
 	imageDir := t.TempDir()
 	image := writeCatalogImage(t, imageDir, "default", "root")
-	host, err := New(Config{WorkDir: workDir, Images: []Image{image}, Capacity: execenv.DefaultGrant.Times(1)})
+	host, err := fixtureHost(Config{WorkDir: workDir, Images: []Image{image}, Capacity: execenv.DefaultGrant.Times(1)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestNewCleansStaleGrantsAndLocksWorkDir(t *testing.T) {
 	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale grant stat error = %v, want not exist", err)
 	}
-	if _, err := New(Config{WorkDir: workDir, Images: []Image{image}, Capacity: execenv.DefaultGrant.Times(1)}); err == nil {
+	if _, err := fixtureHost(Config{WorkDir: workDir, Images: []Image{image}, Capacity: execenv.DefaultGrant.Times(1)}); err == nil {
 		t.Fatal("second host acquired the same work directory")
 	}
 }
@@ -66,12 +66,13 @@ func TestReadyFailsClosedWhenDeviceMissing(t *testing.T) {
 		t.Skip("device probe is linux-only")
 	}
 	dir := t.TempDir()
-	host, err := New(Config{
+	cfg := Config{
 		WorkDir:  t.TempDir(),
 		Capacity: execenv.DefaultGrant.Times(1),
 		Device:   filepath.Join(dir, "missing"),
 		Images:   []Image{writeCatalogImage(t, dir, "default", "rootfs")},
-	})
+	}
+	host, err := configuredHost(cfg, func() error { return probePlatform(cfg) }, &recordingLauncher{}, &recordingAttacher{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,19 +337,23 @@ func testHost(t *testing.T, probe func() error, launch launcher) *Host {
 	)
 }
 
+// Ordinary tests never acquire ownership of machine resources, even on a
+// privileged Linux runner. Inject both dependencies before recovery.
+func fixtureHost(cfg Config) (*Host, error) {
+	return configuredHost(cfg, func() error { return execenv.ErrUnavailable }, &recordingLauncher{}, &recordingAttacher{})
+}
+
 func testHostWithImages(t *testing.T, probe func() error, launch launcher, images ...Image) *Host {
 	t.Helper()
-	h, err := New(Config{
+	h, err := configuredHost(Config{
 		WorkDir:  t.TempDir(),
 		Capacity: execenv.DefaultGrant.Times(2),
 		Images:   images,
-	})
+	}, probe, launch, &recordingAttacher{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.probe = probe
-	h.launch = launch
-	h.attach = &recordingAttacher{}
+
 	t.Cleanup(func() {
 		h.mu.Lock()
 		ids := make([]execenv.ID, 0, len(h.grants))

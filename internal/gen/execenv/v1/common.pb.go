@@ -544,8 +544,6 @@ func (x *Shortfall) GetFree() int64 {
 type ErrorDetail struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Sentinel string                 `protobuf:"bytes,1,opt,name=sentinel,proto3" json:"sentinel,omitempty"`
-	// feature is the missing feature of a refused Hello.
-	Feature string `protobuf:"bytes,2,opt,name=feature,proto3" json:"feature,omitempty"`
 	// shortfall explains a "capacity" refusal.
 	Shortfall *Shortfall `protobuf:"bytes,3,opt,name=shortfall,proto3" json:"shortfall,omitempty"`
 	// missing_paths are the files a "missing_content" refusal names.
@@ -587,13 +585,6 @@ func (*ErrorDetail) Descriptor() ([]byte, []int) {
 func (x *ErrorDetail) GetSentinel() string {
 	if x != nil {
 		return x.Sentinel
-	}
-	return ""
-}
-
-func (x *ErrorDetail) GetFeature() string {
-	if x != nil {
-		return x.Feature
 	}
 	return ""
 }
@@ -649,12 +640,11 @@ const file_execenv_v1_common_proto_rawDesc = "" +
 	"\tShortfall\x120\n" +
 	"\bresource\x18\x01 \x01(\x0e2\x14.execenv.v1.ResourceR\bresource\x12\x1c\n" +
 	"\trequested\x18\x02 \x01(\x03R\trequested\x12\x12\n" +
-	"\x04free\x18\x03 \x01(\x03R\x04free\"\x9d\x01\n" +
+	"\x04free\x18\x03 \x01(\x03R\x04free\"\x92\x01\n" +
 	"\vErrorDetail\x12\x1a\n" +
-	"\bsentinel\x18\x01 \x01(\tR\bsentinel\x12\x18\n" +
-	"\afeature\x18\x02 \x01(\tR\afeature\x123\n" +
+	"\bsentinel\x18\x01 \x01(\tR\bsentinel\x123\n" +
 	"\tshortfall\x18\x03 \x01(\v2\x15.execenv.v1.ShortfallR\tshortfall\x12#\n" +
-	"\rmissing_paths\x18\x04 \x03(\tR\fmissingPaths*K\n" +
+	"\rmissing_paths\x18\x04 \x03(\tR\fmissingPathsJ\x04\b\x02\x10\x03R\afeature*K\n" +
 	"\aNetwork\x12\x17\n" +
 	"\x13NETWORK_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fNETWORK_NONE\x10\x01\x12\x15\n" +
