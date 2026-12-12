@@ -170,7 +170,7 @@ func (j *Journal) Body(fence execenv.ProjectionFence, ref execenv.ContentReferen
 	if err := j.Bind(fence); err != nil {
 		return nil, err
 	}
-	name, blob, err := j.log.Content(ref)
+	identity, blob, err := j.log.Content(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -179,15 +179,37 @@ func (j *Journal) Body(fence execenv.ProjectionFence, ref execenv.ContentReferen
 		return nil, execenv.ErrUnavailable
 	}
 	defer root.Close()
-	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != blob.Size {
-		return nil, execenv.ErrStale
+	// A move changes the path without necessarily emitting another body.
+	// Also handle a move that has happened since the last observation,
+	// without advancing the observation baseline or consuming watcher events.
+	open := func(snapshot *guesttree.Snapshot) io.ReadCloser {
+		for name, node := range snapshot.Nodes {
+			if node.Identity != identity {
+				continue
+			}
+			info, err := root.Lstat(name)
+			full := filepath.Join(j.home, filepath.FromSlash(name))
+			if err != nil || !info.Mode().IsRegular() || info.Size() != blob.Size || !node.Matches(full, info) {
+				return nil
+			}
+			f, err := files.OpenRegular(root, name, info)
+			if err != nil {
+				return nil
+			}
+			return content.Verify(f, blob, execenv.ErrStale)
+		}
+		return nil
 	}
-	f, err := files.OpenRegular(root, name, info)
-	if err != nil {
-		return nil, execenv.ErrStale
+	if f := open(j.snapshot); f != nil {
+		return f, nil
 	}
-	return content.Verify(f, blob, execenv.ErrStale), nil
+	if current, err := guesttree.Capture(j.home, j.snapshot, j.observePolicy()); err == nil {
+		defer current.Close()
+		if f := open(current); f != nil {
+			return f, nil
+		}
+	}
+	return nil, execenv.ErrStale
 }
 func (j *Journal) Close() {
 	j.gc.Lock()

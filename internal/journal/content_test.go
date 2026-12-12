@@ -82,3 +82,56 @@ func TestObservedBodyIsReadLiveAndStaleOnceChanged(t *testing.T) {
 		t.Fatal("acknowledged body still readable")
 	}
 }
+
+func TestRetainedObservationFollowsNestedMovesWithoutNewBody(t *testing.T) {
+	j, fence, _ := journalFixture(t)
+	if err := os.WriteFile(filepath.Join(j.home, "dir/file"), []byte("latest"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	page, err := j.Observe(t.Context(), fence, 0, 128)
+	if err != nil || len(page.Observations) != 1 {
+		t.Fatalf("first observation: %+v, %v", page, err)
+	}
+	ref := *page.Observations[0].Content
+	check := func() {
+		t.Helper()
+		reader, err := j.Content(fence, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
+		data, err := io.ReadAll(reader)
+		if err != nil || string(data) != "latest" {
+			t.Fatalf("retained content: %v", err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(j.home, "parent"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, move := range [][2]string{{"dir", "parent/dir"}, {"parent", "moved"}} {
+		if err := os.Rename(filepath.Join(j.home, move[0]), filepath.Join(j.home, move[1])); err != nil {
+			t.Fatal(err)
+		}
+		check()
+		page, err = j.Observe(t.Context(), fence, page.HostCursor, 128)
+		if err != nil || len(page.Observations) == 0 {
+			t.Fatalf("move events: %+v, %v", page, err)
+		}
+		for _, event := range page.Observations {
+			if event.Content != nil {
+				t.Fatalf("unexpected second content event: %+v", event)
+			}
+		}
+		check()
+	}
+	name := filepath.Join(j.home, "moved/dir/file")
+	if err := os.Rename(name, filepath.Join(j.store.Dir(), "old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte("latest"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Content(fence, ref); !errors.Is(err, execenv.ErrStale) {
+		t.Fatalf("replacement accepted: %v", err)
+	}
+}

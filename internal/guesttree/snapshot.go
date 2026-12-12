@@ -33,6 +33,12 @@ type Node struct {
 	stamp stamp
 }
 
+// Matches reports whether a fresh listing still names this physical node.
+func (n Node) Matches(full string, info os.FileInfo) bool {
+	key, err := physicalIdentity(full, info)
+	return err == nil && key == n.key
+}
+
 // stamp is the metadata that changes whenever a file's bytes may have.
 type stamp struct {
 	size  int64
