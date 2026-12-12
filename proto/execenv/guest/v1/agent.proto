@@ -31,8 +31,9 @@ service AgentService {
   // host can adopt them.
   rpc ListProcesses(ListProcessesRequest) returns (ListProcessesResponse);
   // Output streams the process's output from the given offsets, each chunk
-  // with its stream and offset, then its exit. The opening event supplies
-  // absolute offsets acquired together under the output lock.
+  // with its stream and offset. A checkpoint ends one window. The host
+  // opens the next window with the offsets it has delivered. Only exit
+  // completes the process. Opening offsets are acquired together.
   rpc Output(OutputRequest) returns (stream OutputResponse);
   // Feed acknowledges the input offset after the process takes the bytes.
   rpc Feed(FeedRequest) returns (FeedResponse);
@@ -134,6 +135,7 @@ message OutputResponse {
     Chunk data = 1;
     execenv.v1.ExitStatus exit = 2;
     Empty opened = 3;
+    Empty checkpoint = 6;
   }
   google.protobuf.Timestamp ended = 4;
   // Set only on opened. An earlier requested offset has been truncated.

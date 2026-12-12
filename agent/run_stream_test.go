@@ -1,10 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -133,5 +137,84 @@ func TestInterruptedOutputReopensAtDeliveredOffset(t *testing.T) {
 			t.Fatal("an interrupted output RPC closed the guest link")
 		default:
 		}
+	}
+}
+
+// Lose one response in transit after the guest has written it. Keep
+// the link, the actual Output handler and the producer running.
+type interruptResponse struct {
+	connect.UnaryInterceptorFunc
+	cancel context.CancelFunc
+	once   atomic.Bool
+}
+
+func (i *interruptResponse) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
+		conn := next(ctx, spec)
+		if spec.Procedure != guestv1connect.AgentServiceOutputProcedure || i.once.Swap(true) {
+			return conn
+		}
+		return &cutStream{StreamingClientConn: conn, cancel: i.cancel}
+	}
+}
+
+type cutStream struct {
+	connect.StreamingClientConn
+	cancel    context.CancelFunc
+	delivered int
+}
+
+func (s *cutStream) Receive(msg any) error {
+	// Normally deliver the opening event and the first chunk. For a
+	// cancelled spawn, interrupt before even the opening event arrives.
+	if s.cancel == nil && s.delivered < 2 {
+		s.delivered++
+		return s.StreamingClientConn.Receive(msg)
+	}
+	for s.StreamingClientConn.Receive(new(guestv1.OutputResponse)) == nil {
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	return connect.NewError(connect.CodeUnavailable, io.ErrUnexpectedEOF)
+}
+
+func TestGuestRetainsInFlightOutputUntilDelivered(t *testing.T) {
+	for _, mode := range []string{"interrupted", "cancelled-spawn"} {
+		t.Run(mode, func(t *testing.T) {
+			s := &server{home: t.TempDir(), procs: make(map[string]*guestProc)}
+			s.processes.Store(true)
+			defer s.stopAll()
+			body := bytes.Repeat([]byte("output 0123456789\n"), guestHistory/8)
+			if err := os.WriteFile(filepath.Join(s.home, "body"), body, 0600); err != nil {
+				t.Fatal(err)
+			}
+			host, guest := net.Pipe()
+			go s.serveLink(t.Context(), guest, s)
+			c := NewClient(host)
+			defer c.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fault := &interruptResponse{UnaryInterceptorFunc: func(next connect.UnaryFunc) connect.UnaryFunc { return next }}
+			if mode == "cancelled-spawn" {
+				fault.cancel = cancel
+			}
+			c.agent = guestv1connect.NewAgentServiceClient(&http.Client{Transport: c.transport}, linkBase, connect.WithInterceptors(fault))
+			b, err := c.Start(ctx, execenv.ProcessSpec{Tag: "writer", Argv: []string{"cat", "body"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(b.Streams()[execenv.StreamStdout])
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, _, err := b.Wait()
+			if !fault.once.Load() || mode == "cancelled-spawn" && ctx.Err() == nil {
+				t.Fatal("stream interruption not exercised")
+			}
+			if err != nil || status.Code != 0 || !bytes.Equal(got, body) {
+				t.Fatalf("received %d of %d, exit %v: %v", len(got), len(body), status, err)
+			}
+		})
 	}
 }

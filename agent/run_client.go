@@ -182,9 +182,9 @@ func (b *guestBackend) openOutput(ctx context.Context, from map[execenv.Stream]u
 	return &outputStream{stream, cancel}, first, nil
 }
 
-// receive resumes an interrupted RPC on the same link, with the original
-// process identity and the exact offsets delivered to the host. A gap or a
-// second interruption is an error. Only a guest exit event confirms exit.
+// Each new request acknowledges only bytes copied into the host pipes.
+// A checkpoint is a normal continuation. Allow one interrupted RPC as
+// well, including a cancelled first open after a successful spawn.
 func (b *guestBackend) receive(stream *outputStream) {
 	defer close(b.done)
 	closePipes := func() {
@@ -196,9 +196,31 @@ func (b *guestBackend) receive(stream *outputStream) {
 	stop := context.AfterFunc(b.client.ctx, closePipes)
 	defer stop()
 	next := maps.Clone(b.first)
-	if stream != nil && b.copyOutput(stream, next) == nil {
-		return
+	retried := stream == nil
+	for {
+		if stream != nil {
+			err := b.copyOutput(stream, next)
+			if err == nil {
+				return
+			}
+			if !errors.Is(err, errOutputCheckpoint) {
+				if retried {
+					b.err = err
+					return
+				}
+				retried = true
+			}
+		}
+		stream, b.err = b.resumeOutput(next)
+		if b.err != nil {
+			return
+		}
 	}
+}
+
+var errOutputCheckpoint = errors.New("output checkpoint")
+
+func (b *guestBackend) resumeOutput(next map[execenv.Stream]uint64) (*outputStream, error) {
 	ctx, cancel := b.client.call(b.client.ctx)
 	defer cancel()
 	for {
@@ -211,16 +233,14 @@ func (b *guestBackend) receive(stream *outputStream) {
 			case <-ctx.Done():
 			}
 		}
-		switch {
-		case err != nil:
-			b.err = err
-		case !maps.Equal(next, first):
-			reopened.close()
-			b.err = execenv.ErrUnavailable
-		default:
-			b.err = b.copyOutput(reopened, next)
+		if err != nil {
+			return nil, err
 		}
-		return
+		if !maps.Equal(next, first) {
+			reopened.close()
+			return nil, execenv.ErrUnavailable
+		}
+		return reopened, nil
 	}
 }
 
@@ -228,6 +248,9 @@ func (b *guestBackend) copyOutput(stream *outputStream, next map[execenv.Stream]
 	defer stream.close()
 	for stream.Receive() {
 		msg := stream.Msg()
+		if msg.GetCheckpoint() != nil {
+			return errOutputCheckpoint
+		}
 		if exit := msg.GetExit(); exit != nil {
 			b.exit = wire.ExitFrom(exit)
 			if t := msg.GetEnded(); t != nil {

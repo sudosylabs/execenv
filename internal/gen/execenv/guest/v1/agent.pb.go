@@ -531,6 +531,7 @@ type OutputResponse struct {
 	//	*OutputResponse_Data
 	//	*OutputResponse_Exit
 	//	*OutputResponse_Opened
+	//	*OutputResponse_Checkpoint
 	Event isOutputResponse_Event `protobuf_oneof:"event"`
 	Ended *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=ended,proto3" json:"ended,omitempty"`
 	// Set only on opened. An earlier requested offset has been truncated.
@@ -603,6 +604,15 @@ func (x *OutputResponse) GetOpened() *Empty {
 	return nil
 }
 
+func (x *OutputResponse) GetCheckpoint() *Empty {
+	if x != nil {
+		if x, ok := x.Event.(*OutputResponse_Checkpoint); ok {
+			return x.Checkpoint
+		}
+	}
+	return nil
+}
+
 func (x *OutputResponse) GetEnded() *timestamppb.Timestamp {
 	if x != nil {
 		return x.Ended
@@ -633,11 +643,17 @@ type OutputResponse_Opened struct {
 	Opened *Empty `protobuf:"bytes,3,opt,name=opened,proto3,oneof"`
 }
 
+type OutputResponse_Checkpoint struct {
+	Checkpoint *Empty `protobuf:"bytes,6,opt,name=checkpoint,proto3,oneof"`
+}
+
 func (*OutputResponse_Data) isOutputResponse_Event() {}
 
 func (*OutputResponse_Exit) isOutputResponse_Event() {}
 
 func (*OutputResponse_Opened) isOutputResponse_Event() {}
+
+func (*OutputResponse_Checkpoint) isOutputResponse_Event() {}
 
 type Chunk struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1169,11 +1185,14 @@ const file_execenv_guest_v1_agent_proto_rawDesc = "" +
 	"\x04from\x18\x02 \x03(\v2).execenv.guest.v1.OutputRequest.FromEntryR\x04from\x1a7\n" +
 	"\tFromEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\xd8\x02\n" +
+	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\x93\x03\n" +
 	"\x0eOutputResponse\x12-\n" +
 	"\x04data\x18\x01 \x01(\v2\x17.execenv.guest.v1.ChunkH\x00R\x04data\x12,\n" +
 	"\x04exit\x18\x02 \x01(\v2\x16.execenv.v1.ExitStatusH\x00R\x04exit\x121\n" +
-	"\x06opened\x18\x03 \x01(\v2\x17.execenv.guest.v1.EmptyH\x00R\x06opened\x120\n" +
+	"\x06opened\x18\x03 \x01(\v2\x17.execenv.guest.v1.EmptyH\x00R\x06opened\x129\n" +
+	"\n" +
+	"checkpoint\x18\x06 \x01(\v2\x17.execenv.guest.v1.EmptyH\x00R\n" +
+	"checkpoint\x120\n" +
 	"\x05ended\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x05ended\x12A\n" +
 	"\x05first\x18\x05 \x03(\v2+.execenv.guest.v1.OutputResponse.FirstEntryR\x05first\x1a8\n" +
 	"\n" +
@@ -1338,87 +1357,88 @@ var file_execenv_guest_v1_agent_proto_depIdxs = []int32{
 	11, // 9: execenv.guest.v1.OutputResponse.data:type_name -> execenv.guest.v1.Chunk
 	27, // 10: execenv.guest.v1.OutputResponse.exit:type_name -> execenv.v1.ExitStatus
 	0,  // 11: execenv.guest.v1.OutputResponse.opened:type_name -> execenv.guest.v1.Empty
-	25, // 12: execenv.guest.v1.OutputResponse.ended:type_name -> google.protobuf.Timestamp
-	23, // 13: execenv.guest.v1.OutputResponse.first:type_name -> execenv.guest.v1.OutputResponse.FirstEntry
-	5,  // 14: execenv.guest.v1.FeedRequest.process:type_name -> execenv.guest.v1.ProcessRef
-	5,  // 15: execenv.guest.v1.ResizeRequest.process:type_name -> execenv.guest.v1.ProcessRef
-	28, // 16: execenv.guest.v1.ResizeRequest.window:type_name -> execenv.v1.Window
-	5,  // 17: execenv.guest.v1.ProcessScreenRequest.process:type_name -> execenv.guest.v1.ProcessRef
-	5,  // 18: execenv.guest.v1.SignalRequest.process:type_name -> execenv.guest.v1.ProcessRef
-	25, // 19: execenv.guest.v1.ThawRequest.host_time:type_name -> google.protobuf.Timestamp
-	1,  // 20: execenv.guest.v1.AgentService.Hello:input_type -> execenv.guest.v1.HelloRequest
-	3,  // 21: execenv.guest.v1.AgentService.Spawn:input_type -> execenv.guest.v1.SpawnRequest
-	6,  // 22: execenv.guest.v1.AgentService.ListProcesses:input_type -> execenv.guest.v1.ListProcessesRequest
-	9,  // 23: execenv.guest.v1.AgentService.Output:input_type -> execenv.guest.v1.OutputRequest
-	12, // 24: execenv.guest.v1.AgentService.Feed:input_type -> execenv.guest.v1.FeedRequest
-	5,  // 25: execenv.guest.v1.AgentService.CloseFeed:input_type -> execenv.guest.v1.ProcessRef
-	14, // 26: execenv.guest.v1.AgentService.ResizeProcess:input_type -> execenv.guest.v1.ResizeRequest
-	16, // 27: execenv.guest.v1.AgentService.SignalProcess:input_type -> execenv.guest.v1.SignalRequest
-	5,  // 28: execenv.guest.v1.AgentService.ReleaseProcess:input_type -> execenv.guest.v1.ProcessRef
-	15, // 29: execenv.guest.v1.AgentService.ProcessScreen:input_type -> execenv.guest.v1.ProcessScreenRequest
-	29, // 30: execenv.guest.v1.AgentService.DialPort:input_type -> execenv.v1.PortFrame
-	0,  // 31: execenv.guest.v1.AgentService.ListeningPorts:input_type -> execenv.guest.v1.Empty
-	30, // 32: execenv.guest.v1.AgentService.Advance:input_type -> execenv.v1.Fence
-	17, // 33: execenv.guest.v1.AgentService.Freeze:input_type -> execenv.guest.v1.FreezeRequest
-	19, // 34: execenv.guest.v1.AgentService.Thaw:input_type -> execenv.guest.v1.ThawRequest
-	31, // 35: execenv.guest.v1.AgentService.ObserveProcesses:input_type -> execenv.v1.ObserveProcessesRequest
-	32, // 36: execenv.guest.v1.AgentService.AcknowledgeProcesses:input_type -> execenv.v1.AcknowledgeProcessesRequest
-	33, // 37: execenv.guest.v1.AgentService.UploadContent:input_type -> execenv.v1.UploadContentRequest
-	34, // 38: execenv.guest.v1.AgentService.InitializeProjection:input_type -> execenv.v1.InitializeProjectionRequest
-	35, // 39: execenv.guest.v1.AgentService.ApplyProjection:input_type -> execenv.v1.ApplyProjectionRequest
-	36, // 40: execenv.guest.v1.AgentService.Observe:input_type -> execenv.v1.ObserveRequest
-	37, // 41: execenv.guest.v1.AgentService.ReadObservationContent:input_type -> execenv.v1.ReadObservationContentRequest
-	38, // 42: execenv.guest.v1.AgentService.ConfirmObservationProjection:input_type -> execenv.v1.ConfirmObservationProjectionRequest
-	39, // 43: execenv.guest.v1.AgentService.AcknowledgeObservations:input_type -> execenv.v1.AcknowledgeObservationsRequest
-	40, // 44: execenv.guest.v1.AgentService.Stat:input_type -> execenv.v1.StatRequest
-	41, // 45: execenv.guest.v1.AgentService.List:input_type -> execenv.v1.ListRequest
-	42, // 46: execenv.guest.v1.AgentService.ReadFile:input_type -> execenv.v1.ReadFileRequest
-	43, // 47: execenv.guest.v1.AgentService.WriteFile:input_type -> execenv.v1.WriteFileRequest
-	44, // 48: execenv.guest.v1.AgentService.GetTransfer:input_type -> execenv.v1.GetTransferRequest
-	45, // 49: execenv.guest.v1.AgentService.MakeDirectory:input_type -> execenv.v1.MakeDirectoryRequest
-	46, // 50: execenv.guest.v1.AgentService.Move:input_type -> execenv.v1.MoveRequest
-	47, // 51: execenv.guest.v1.AgentService.Remove:input_type -> execenv.v1.RemoveRequest
-	48, // 52: execenv.guest.v1.AgentService.Import:input_type -> execenv.v1.ImportRequest
-	49, // 53: execenv.guest.v1.AgentService.Export:input_type -> execenv.v1.ExportRequest
-	2,  // 54: execenv.guest.v1.AgentService.Hello:output_type -> execenv.guest.v1.HelloResponse
-	4,  // 55: execenv.guest.v1.AgentService.Spawn:output_type -> execenv.guest.v1.SpawnResponse
-	7,  // 56: execenv.guest.v1.AgentService.ListProcesses:output_type -> execenv.guest.v1.ListProcessesResponse
-	10, // 57: execenv.guest.v1.AgentService.Output:output_type -> execenv.guest.v1.OutputResponse
-	13, // 58: execenv.guest.v1.AgentService.Feed:output_type -> execenv.guest.v1.FeedResponse
-	0,  // 59: execenv.guest.v1.AgentService.CloseFeed:output_type -> execenv.guest.v1.Empty
-	0,  // 60: execenv.guest.v1.AgentService.ResizeProcess:output_type -> execenv.guest.v1.Empty
-	0,  // 61: execenv.guest.v1.AgentService.SignalProcess:output_type -> execenv.guest.v1.Empty
-	0,  // 62: execenv.guest.v1.AgentService.ReleaseProcess:output_type -> execenv.guest.v1.Empty
-	50, // 63: execenv.guest.v1.AgentService.ProcessScreen:output_type -> execenv.v1.Screen
-	29, // 64: execenv.guest.v1.AgentService.DialPort:output_type -> execenv.v1.PortFrame
-	51, // 65: execenv.guest.v1.AgentService.ListeningPorts:output_type -> execenv.v1.ListeningPortsResponse
-	0,  // 66: execenv.guest.v1.AgentService.Advance:output_type -> execenv.guest.v1.Empty
-	18, // 67: execenv.guest.v1.AgentService.Freeze:output_type -> execenv.guest.v1.FreezeResponse
-	20, // 68: execenv.guest.v1.AgentService.Thaw:output_type -> execenv.guest.v1.ThawResponse
-	52, // 69: execenv.guest.v1.AgentService.ObserveProcesses:output_type -> execenv.v1.ProcessPage
-	53, // 70: execenv.guest.v1.AgentService.AcknowledgeProcesses:output_type -> execenv.v1.AcknowledgeProcessesResponse
-	54, // 71: execenv.guest.v1.AgentService.UploadContent:output_type -> execenv.v1.ContentReference
-	55, // 72: execenv.guest.v1.AgentService.InitializeProjection:output_type -> execenv.v1.ProjectionReceipt
-	55, // 73: execenv.guest.v1.AgentService.ApplyProjection:output_type -> execenv.v1.ProjectionReceipt
-	56, // 74: execenv.guest.v1.AgentService.Observe:output_type -> execenv.v1.ObservationPage
-	57, // 75: execenv.guest.v1.AgentService.ReadObservationContent:output_type -> execenv.v1.ContentChunk
-	58, // 76: execenv.guest.v1.AgentService.ConfirmObservationProjection:output_type -> execenv.v1.ConfirmObservationProjectionResponse
-	59, // 77: execenv.guest.v1.AgentService.AcknowledgeObservations:output_type -> execenv.v1.AcknowledgeObservationsResponse
-	60, // 78: execenv.guest.v1.AgentService.Stat:output_type -> execenv.v1.FileInfo
-	61, // 79: execenv.guest.v1.AgentService.List:output_type -> execenv.v1.ListResponse
-	57, // 80: execenv.guest.v1.AgentService.ReadFile:output_type -> execenv.v1.ContentChunk
-	60, // 81: execenv.guest.v1.AgentService.WriteFile:output_type -> execenv.v1.FileInfo
-	62, // 82: execenv.guest.v1.AgentService.GetTransfer:output_type -> execenv.v1.Transfer
-	63, // 83: execenv.guest.v1.AgentService.MakeDirectory:output_type -> execenv.v1.MakeDirectoryResponse
-	64, // 84: execenv.guest.v1.AgentService.Move:output_type -> execenv.v1.MoveResponse
-	65, // 85: execenv.guest.v1.AgentService.Remove:output_type -> execenv.v1.RemoveResponse
-	66, // 86: execenv.guest.v1.AgentService.Import:output_type -> execenv.v1.ImportResponse
-	57, // 87: execenv.guest.v1.AgentService.Export:output_type -> execenv.v1.ContentChunk
-	54, // [54:88] is the sub-list for method output_type
-	20, // [20:54] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	0,  // 12: execenv.guest.v1.OutputResponse.checkpoint:type_name -> execenv.guest.v1.Empty
+	25, // 13: execenv.guest.v1.OutputResponse.ended:type_name -> google.protobuf.Timestamp
+	23, // 14: execenv.guest.v1.OutputResponse.first:type_name -> execenv.guest.v1.OutputResponse.FirstEntry
+	5,  // 15: execenv.guest.v1.FeedRequest.process:type_name -> execenv.guest.v1.ProcessRef
+	5,  // 16: execenv.guest.v1.ResizeRequest.process:type_name -> execenv.guest.v1.ProcessRef
+	28, // 17: execenv.guest.v1.ResizeRequest.window:type_name -> execenv.v1.Window
+	5,  // 18: execenv.guest.v1.ProcessScreenRequest.process:type_name -> execenv.guest.v1.ProcessRef
+	5,  // 19: execenv.guest.v1.SignalRequest.process:type_name -> execenv.guest.v1.ProcessRef
+	25, // 20: execenv.guest.v1.ThawRequest.host_time:type_name -> google.protobuf.Timestamp
+	1,  // 21: execenv.guest.v1.AgentService.Hello:input_type -> execenv.guest.v1.HelloRequest
+	3,  // 22: execenv.guest.v1.AgentService.Spawn:input_type -> execenv.guest.v1.SpawnRequest
+	6,  // 23: execenv.guest.v1.AgentService.ListProcesses:input_type -> execenv.guest.v1.ListProcessesRequest
+	9,  // 24: execenv.guest.v1.AgentService.Output:input_type -> execenv.guest.v1.OutputRequest
+	12, // 25: execenv.guest.v1.AgentService.Feed:input_type -> execenv.guest.v1.FeedRequest
+	5,  // 26: execenv.guest.v1.AgentService.CloseFeed:input_type -> execenv.guest.v1.ProcessRef
+	14, // 27: execenv.guest.v1.AgentService.ResizeProcess:input_type -> execenv.guest.v1.ResizeRequest
+	16, // 28: execenv.guest.v1.AgentService.SignalProcess:input_type -> execenv.guest.v1.SignalRequest
+	5,  // 29: execenv.guest.v1.AgentService.ReleaseProcess:input_type -> execenv.guest.v1.ProcessRef
+	15, // 30: execenv.guest.v1.AgentService.ProcessScreen:input_type -> execenv.guest.v1.ProcessScreenRequest
+	29, // 31: execenv.guest.v1.AgentService.DialPort:input_type -> execenv.v1.PortFrame
+	0,  // 32: execenv.guest.v1.AgentService.ListeningPorts:input_type -> execenv.guest.v1.Empty
+	30, // 33: execenv.guest.v1.AgentService.Advance:input_type -> execenv.v1.Fence
+	17, // 34: execenv.guest.v1.AgentService.Freeze:input_type -> execenv.guest.v1.FreezeRequest
+	19, // 35: execenv.guest.v1.AgentService.Thaw:input_type -> execenv.guest.v1.ThawRequest
+	31, // 36: execenv.guest.v1.AgentService.ObserveProcesses:input_type -> execenv.v1.ObserveProcessesRequest
+	32, // 37: execenv.guest.v1.AgentService.AcknowledgeProcesses:input_type -> execenv.v1.AcknowledgeProcessesRequest
+	33, // 38: execenv.guest.v1.AgentService.UploadContent:input_type -> execenv.v1.UploadContentRequest
+	34, // 39: execenv.guest.v1.AgentService.InitializeProjection:input_type -> execenv.v1.InitializeProjectionRequest
+	35, // 40: execenv.guest.v1.AgentService.ApplyProjection:input_type -> execenv.v1.ApplyProjectionRequest
+	36, // 41: execenv.guest.v1.AgentService.Observe:input_type -> execenv.v1.ObserveRequest
+	37, // 42: execenv.guest.v1.AgentService.ReadObservationContent:input_type -> execenv.v1.ReadObservationContentRequest
+	38, // 43: execenv.guest.v1.AgentService.ConfirmObservationProjection:input_type -> execenv.v1.ConfirmObservationProjectionRequest
+	39, // 44: execenv.guest.v1.AgentService.AcknowledgeObservations:input_type -> execenv.v1.AcknowledgeObservationsRequest
+	40, // 45: execenv.guest.v1.AgentService.Stat:input_type -> execenv.v1.StatRequest
+	41, // 46: execenv.guest.v1.AgentService.List:input_type -> execenv.v1.ListRequest
+	42, // 47: execenv.guest.v1.AgentService.ReadFile:input_type -> execenv.v1.ReadFileRequest
+	43, // 48: execenv.guest.v1.AgentService.WriteFile:input_type -> execenv.v1.WriteFileRequest
+	44, // 49: execenv.guest.v1.AgentService.GetTransfer:input_type -> execenv.v1.GetTransferRequest
+	45, // 50: execenv.guest.v1.AgentService.MakeDirectory:input_type -> execenv.v1.MakeDirectoryRequest
+	46, // 51: execenv.guest.v1.AgentService.Move:input_type -> execenv.v1.MoveRequest
+	47, // 52: execenv.guest.v1.AgentService.Remove:input_type -> execenv.v1.RemoveRequest
+	48, // 53: execenv.guest.v1.AgentService.Import:input_type -> execenv.v1.ImportRequest
+	49, // 54: execenv.guest.v1.AgentService.Export:input_type -> execenv.v1.ExportRequest
+	2,  // 55: execenv.guest.v1.AgentService.Hello:output_type -> execenv.guest.v1.HelloResponse
+	4,  // 56: execenv.guest.v1.AgentService.Spawn:output_type -> execenv.guest.v1.SpawnResponse
+	7,  // 57: execenv.guest.v1.AgentService.ListProcesses:output_type -> execenv.guest.v1.ListProcessesResponse
+	10, // 58: execenv.guest.v1.AgentService.Output:output_type -> execenv.guest.v1.OutputResponse
+	13, // 59: execenv.guest.v1.AgentService.Feed:output_type -> execenv.guest.v1.FeedResponse
+	0,  // 60: execenv.guest.v1.AgentService.CloseFeed:output_type -> execenv.guest.v1.Empty
+	0,  // 61: execenv.guest.v1.AgentService.ResizeProcess:output_type -> execenv.guest.v1.Empty
+	0,  // 62: execenv.guest.v1.AgentService.SignalProcess:output_type -> execenv.guest.v1.Empty
+	0,  // 63: execenv.guest.v1.AgentService.ReleaseProcess:output_type -> execenv.guest.v1.Empty
+	50, // 64: execenv.guest.v1.AgentService.ProcessScreen:output_type -> execenv.v1.Screen
+	29, // 65: execenv.guest.v1.AgentService.DialPort:output_type -> execenv.v1.PortFrame
+	51, // 66: execenv.guest.v1.AgentService.ListeningPorts:output_type -> execenv.v1.ListeningPortsResponse
+	0,  // 67: execenv.guest.v1.AgentService.Advance:output_type -> execenv.guest.v1.Empty
+	18, // 68: execenv.guest.v1.AgentService.Freeze:output_type -> execenv.guest.v1.FreezeResponse
+	20, // 69: execenv.guest.v1.AgentService.Thaw:output_type -> execenv.guest.v1.ThawResponse
+	52, // 70: execenv.guest.v1.AgentService.ObserveProcesses:output_type -> execenv.v1.ProcessPage
+	53, // 71: execenv.guest.v1.AgentService.AcknowledgeProcesses:output_type -> execenv.v1.AcknowledgeProcessesResponse
+	54, // 72: execenv.guest.v1.AgentService.UploadContent:output_type -> execenv.v1.ContentReference
+	55, // 73: execenv.guest.v1.AgentService.InitializeProjection:output_type -> execenv.v1.ProjectionReceipt
+	55, // 74: execenv.guest.v1.AgentService.ApplyProjection:output_type -> execenv.v1.ProjectionReceipt
+	56, // 75: execenv.guest.v1.AgentService.Observe:output_type -> execenv.v1.ObservationPage
+	57, // 76: execenv.guest.v1.AgentService.ReadObservationContent:output_type -> execenv.v1.ContentChunk
+	58, // 77: execenv.guest.v1.AgentService.ConfirmObservationProjection:output_type -> execenv.v1.ConfirmObservationProjectionResponse
+	59, // 78: execenv.guest.v1.AgentService.AcknowledgeObservations:output_type -> execenv.v1.AcknowledgeObservationsResponse
+	60, // 79: execenv.guest.v1.AgentService.Stat:output_type -> execenv.v1.FileInfo
+	61, // 80: execenv.guest.v1.AgentService.List:output_type -> execenv.v1.ListResponse
+	57, // 81: execenv.guest.v1.AgentService.ReadFile:output_type -> execenv.v1.ContentChunk
+	60, // 82: execenv.guest.v1.AgentService.WriteFile:output_type -> execenv.v1.FileInfo
+	62, // 83: execenv.guest.v1.AgentService.GetTransfer:output_type -> execenv.v1.Transfer
+	63, // 84: execenv.guest.v1.AgentService.MakeDirectory:output_type -> execenv.v1.MakeDirectoryResponse
+	64, // 85: execenv.guest.v1.AgentService.Move:output_type -> execenv.v1.MoveResponse
+	65, // 86: execenv.guest.v1.AgentService.Remove:output_type -> execenv.v1.RemoveResponse
+	66, // 87: execenv.guest.v1.AgentService.Import:output_type -> execenv.v1.ImportResponse
+	57, // 88: execenv.guest.v1.AgentService.Export:output_type -> execenv.v1.ContentChunk
+	55, // [55:89] is the sub-list for method output_type
+	21, // [21:55] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_execenv_guest_v1_agent_proto_init() }
@@ -1430,6 +1450,7 @@ func file_execenv_guest_v1_agent_proto_init() {
 		(*OutputResponse_Data)(nil),
 		(*OutputResponse_Exit)(nil),
 		(*OutputResponse_Opened)(nil),
+		(*OutputResponse_Checkpoint)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

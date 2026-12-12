@@ -133,8 +133,9 @@ type AgentServiceClient interface {
 	// host can adopt them.
 	ListProcesses(context.Context, *connect.Request[v1.ListProcessesRequest]) (*connect.Response[v1.ListProcessesResponse], error)
 	// Output streams the process's output from the given offsets, each chunk
-	// with its stream and offset, then its exit. The opening event supplies
-	// absolute offsets acquired together under the output lock.
+	// with its stream and offset. A checkpoint ends one window. The host
+	// opens the next window with the offsets it has delivered. Only exit
+	// completes the process. Opening offsets are acquired together.
 	Output(context.Context, *connect.Request[v1.OutputRequest]) (*connect.ServerStreamForClient[v1.OutputResponse], error)
 	// Feed acknowledges the input offset after the process takes the bytes.
 	Feed(context.Context, *connect.Request[v1.FeedRequest]) (*connect.Response[v1.FeedResponse], error)
@@ -616,8 +617,9 @@ type AgentServiceHandler interface {
 	// host can adopt them.
 	ListProcesses(context.Context, *connect.Request[v1.ListProcessesRequest]) (*connect.Response[v1.ListProcessesResponse], error)
 	// Output streams the process's output from the given offsets, each chunk
-	// with its stream and offset, then its exit. The opening event supplies
-	// absolute offsets acquired together under the output lock.
+	// with its stream and offset. A checkpoint ends one window. The host
+	// opens the next window with the offsets it has delivered. Only exit
+	// completes the process. Opening offsets are acquired together.
 	Output(context.Context, *connect.Request[v1.OutputRequest], *connect.ServerStream[v1.OutputResponse]) error
 	// Feed acknowledges the input offset after the process takes the bytes.
 	Feed(context.Context, *connect.Request[v1.FeedRequest]) (*connect.Response[v1.FeedResponse], error)

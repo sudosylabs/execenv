@@ -51,7 +51,9 @@ snapshot. For the process log, resume after the acknowledged sequence.
   Closing it detaches. Keep a cursor per output stream and advance it
   only for delivered bytes or an explicit truncation range. A broken
   stream alone gives no exit status. Screen returns an offset usable
-  for attachment.
+  for attachment. The guest sends output in bounded windows. Each new
+  request acknowledges only the offsets already copied to the host.
+  A checkpoint continues the stream and never signals process exit.
 * WriteInput addresses bytes at an absolute offset. Overlap is skipped.
   A gap conflicts. Success returns the newly accepted half-open range
   `[from, offset)`. On error, look for decimal unsigned 64-bit metadata

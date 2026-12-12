@@ -24,16 +24,12 @@ import (
 	"github.com/sudosylabs/execenv/internal/wire"
 )
 
-// The guest runs the processes the host starts and keeps the newest output
-// of each stream by absolute offset. A process may run ahead of what the
-// host has read by at most guestHistory per stream; beyond that it is held
-// back, so nothing the host has not received is ever dropped. A host that
-// restarts lists the processes and reads on from where the guest stands.
-
+// Only a new Output request acknowledges bytes delivered to the host.
+// A failed or cancelled stream can therefore replay its entire window.
 const (
-	// guestHistory is the minimum output each stream keeps. It covers everything
-	// the guest link can hold in flight, so a broken link loses nothing.
 	guestHistory = execenv.RecoveryHistoryBytes
+	// Ask for another acknowledgement while the pump still has room.
+	outputWindow = guestHistory / 2
 	// outputDrain is how long a process's output may still arrive after it
 	// exits, from children that kept its terminal or pipes open.
 	outputDrain = 200 * time.Millisecond
@@ -56,13 +52,12 @@ type guestProc struct {
 
 	mu   sync.Mutex
 	cond *sync.Cond
-	// rings hold each stream's newest output; sent is how far the current
-	// reader has been sent. A stream's pump waits while it is guestHistory
-	// ahead of sent.
+	// acked contains the starting offsets of the current window.
+	// Sending a chunk never advances these offsets.
 	rings   map[execenv.Stream]*ring.Ring
-	sent    map[execenv.Stream]uint64
+	acked   map[execenv.Stream]uint64
 	pumping int
-	closing bool
+	discard bool
 	exited  bool
 	ended   time.Time
 	exit    execenv.ExitStatus
@@ -136,6 +131,9 @@ func (s *server) Spawn(ctx context.Context, req *connect.Request[guestv1.SpawnRe
 		}
 		return nil, wire.Error(execenv.ErrUnavailable)
 	}
+	if old != nil {
+		old.discardOutput()
+	}
 	p.attempt = attempt
 	s.procs[spec.Tag] = p
 	return spawnReply(p), nil
@@ -195,7 +193,7 @@ func (s *server) spawn(spec execenv.ProcessSpec) (*guestProc, error) {
 	}
 	cmd.Dir = dir
 	cmd.Env = environment(s.scratch, dir, spec)
-	p := &guestProc{spec: spec, cmd: cmd, rings: map[execenv.Stream]*ring.Ring{}, sent: map[execenv.Stream]uint64{}}
+	p := &guestProc{spec: spec, cmd: cmd, rings: map[execenv.Stream]*ring.Ring{}, acked: map[execenv.Stream]uint64{}}
 	p.cond = sync.NewCond(&p.mu)
 	if spec.PTY != nil {
 		master, err := startPTY(cmd, *spec.PTY)
@@ -341,11 +339,10 @@ func (p *guestProc) pump(stream execenv.Stream, r io.Reader) {
 		if n > 0 {
 			p.mu.Lock()
 			rg := p.rings[stream]
-			for !p.closing && rg.Total()+uint64(n)-p.sent[stream] > guestHistory {
+			for !p.discard && rg.Total()+uint64(n)-p.acked[stream] > guestHistory {
 				p.cond.Wait()
 			}
-			if p.closing && rg.Total()+uint64(n)-p.sent[stream] > guestHistory {
-				// Past the drain, output nobody reads is not kept.
+			if p.discard {
 				p.mu.Unlock()
 				return
 			}
@@ -379,16 +376,21 @@ func (p *guestProc) wait() {
 		// Long after the process log read its start.
 		p.untag()
 	}
-	p.mu.Lock()
-	p.closing = true
-	p.cond.Broadcast()
-	p.mu.Unlock()
 	for _, f := range p.reads {
 		_ = f.Close()
 	}
 	if p.stdin != nil {
 		_ = p.stdin.Close()
 	}
+}
+
+// A blocked pump still owns bytes after the exit drain closes its pipe.
+// Only replacement of the completed tag or agent shutdown abandons them.
+func (p *guestProc) discardOutput() {
+	p.mu.Lock()
+	p.discard = true
+	p.cond.Broadcast()
+	p.mu.Unlock()
 }
 
 func exitStatus(cmd *exec.Cmd) execenv.ExitStatus {
@@ -464,7 +466,9 @@ func (s *server) Output(ctx context.Context, req *connect.Request[guestv1.Output
 			return wire.Error(execenv.ErrInvalid)
 		}
 		at[name] = pos
-		p.sent[name] = pos
+	}
+	for name, pos := range at {
+		p.acked[name] = pos
 	}
 	p.cond.Broadcast()
 	names := make([]execenv.Stream, 0, len(at))
@@ -481,7 +485,7 @@ func (s *server) Output(ctx context.Context, req *connect.Request[guestv1.Output
 		p.mu.Unlock()
 	})
 	defer stop()
-	next := 0
+	next, remaining := 0, outputWindow
 	for {
 		p.mu.Lock()
 		var msg *guestv1.OutputResponse
@@ -493,7 +497,7 @@ func (s *server) Output(ctx context.Context, req *connect.Request[guestv1.Output
 			for range names {
 				name := names[next%len(names)]
 				next++
-				if data := p.rings[name].Read(at[name], wire.ChunkSize); len(data) > 0 {
+				if data := p.rings[name].Read(at[name], min(remaining, wire.ChunkSize)); len(data) > 0 {
 					msg = &guestv1.OutputResponse{Event: &guestv1.OutputResponse_Data{Data: &guestv1.Chunk{Stream: string(name), Data: data, Offset: at[name]}}}
 					at[name] += uint64(len(data))
 					break
@@ -513,13 +517,9 @@ func (s *server) Output(ctx context.Context, req *connect.Request[guestv1.Output
 		if msg.GetExit() != nil {
 			return nil
 		}
-		// What was sent is the reader's: the pump may run that far ahead.
-		if data := msg.GetData(); data != nil {
-			p.mu.Lock()
-			name := execenv.Stream(data.GetStream())
-			p.sent[name] = data.GetOffset() + uint64(len(data.GetData()))
-			p.cond.Broadcast()
-			p.mu.Unlock()
+		remaining -= len(msg.GetData().GetData())
+		if remaining == 0 {
+			return stream.Send(&guestv1.OutputResponse{Event: &guestv1.OutputResponse_Checkpoint{Checkpoint: &guestv1.Empty{}}})
 		}
 	}
 }
@@ -729,6 +729,7 @@ func (s *server) stopAll() {
 	}
 	s.mu.Unlock()
 	for _, p := range procs {
+		p.discardOutput()
 		if !p.done() {
 			_ = signalSession(p.cmd, syscall.SIGKILL)
 		}
