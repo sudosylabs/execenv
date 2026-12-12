@@ -202,3 +202,53 @@ func TestUpgradeLeavesUnownedCatalogAlone(t *testing.T) {
 		t.Fatalf("ownership changed: %v", err)
 	}
 }
+
+func TestInstallationLayoutDiagnostics(t *testing.T) {
+	for _, scenario := range []string{"none", "valid", "replaced manager", "missing daemon", "missing selector"} {
+		t.Run(scenario, func(t *testing.T) {
+			opts := testOpts(t, t.TempDir())
+			want := "none"
+			if scenario != "none" {
+				if err := Bootstrap(opts, nil); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				want, err = os.Readlink(filepath.Join(opts.releaseDir(), "current"))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			var path, target string
+			switch scenario {
+			case "replaced manager":
+				path = filepath.Join(opts.binDir(), "execenvctl")
+			case "missing daemon":
+				path = opts.execenvPath()
+			case "missing selector":
+				path = filepath.Join(opts.releaseDir(), "current")
+				target = "release-"
+			}
+			if path != "" {
+				want = "invalid"
+				if target == "" {
+					target = filepath.Join(opts.releaseDir(), "current", filepath.Base(path))
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "replaced manager" {
+					mustWrite(t, path, linuxAMD64ELF("standalone"), 0755)
+				}
+				for action, err := range map[string]error{"bootstrap": Bootstrap(opts, nil), "upgrade": Upgrade(opts, nil)} {
+					if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), target) {
+						t.Errorf("%s: expected link %s to %s in error, got %v", action, path, target, err)
+					}
+				}
+			}
+			var out bytes.Buffer
+			if err := Status(opts, &out); err != nil || !strings.Contains(out.String(), "generation="+want+"\n") {
+				t.Fatalf("want generation %s, got %v %s", want, err, out.String())
+			}
+		})
+	}
+}

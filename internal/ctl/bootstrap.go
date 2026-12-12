@@ -148,6 +148,13 @@ func Bootstrap(opts Options, stdout io.Writer) (result error) {
 	opts.Device = cmp.Or(opts.Device, existing.Device)
 	opts.Mkfs = cmp.Or(opts.Mkfs, existing.Mkfs)
 	opts = opts.resolved()
+	// Diagnose broken links before checking binaries through them. A missing
+	// selector also makes a managed config look absent. Recheck under lock.
+	if !first || opts.managedPrefix() != "" {
+		if _, err := opts.installedRelease(); err != nil {
+			return err
+		}
+	}
 	if requestedState != "" && existing.WorkDir != "" && filepath.Dir(filepath.Clean(existing.WorkDir)) != filepath.Clean(requestedState) {
 		return wrap("bootstrap", errors.New("changing --state requires draining and stopping the daemon, migrating its state and updating work_dir and operator_socket offline"))
 	}

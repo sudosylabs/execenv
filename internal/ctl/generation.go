@@ -92,23 +92,49 @@ func (o Options) releasePaths() []string {
 	return []string{o.execenvPath(), filepath.Join(o.binDir(), "execenvctl"), o.configPath()}
 }
 
+var errNoInstallation = errors.New("no installation found, run bootstrap first")
+
+// A host may have binaries staged for bootstrap without any release yet.
+// A dangling configuration or managed binary link is a broken installation.
+func (o Options) hasReleaseLinks() bool {
+	for _, path := range o.releasePaths() {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || path == o.configPath() {
+			return true
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil || target == filepath.Join(o.releaseDir(), "current", filepath.Base(path)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (o Options) installedRelease() (string, error) {
-	invalid := errors.New("unsupported installation layout: expected a bootstrapped release under --prefix")
+	selector := filepath.Join(o.releaseDir(), "current")
 	name, err := o.selected("current")
+	if err == nil && name == "" && !o.hasReleaseLinks() {
+		return "", errNoInstallation
+	}
 	if err != nil || name == "" {
-		return "", invalid
+		return "", fmt.Errorf("unsupported installation layout: expected %s to link to release-<number>", selector)
 	}
 	dir := filepath.Join(o.releaseDir(), name)
 	if _, owned := o.ownedDirectory(dir); !owned {
-		return "", invalid
+		return "", fmt.Errorf("unsupported installation layout: expected %s to link to a managed release, cannot verify %s", selector, dir)
 	}
 	for _, path := range o.releasePaths() {
-		target, err := os.Readlink(path)
-		if err != nil || target != filepath.Join(o.releaseDir(), "current", filepath.Base(path)) {
-			return "", invalid
+		want := filepath.Join(selector, filepath.Base(path))
+		if target, err := os.Readlink(path); err != nil || target != want {
+			return "", fmt.Errorf("unsupported installation layout: expected %s to link to %s", path, want)
 		}
 		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-			return "", invalid
+			return "", fmt.Errorf("unsupported installation layout: expected %s to link to a regular file at %s", path, want)
 		}
 	}
 	return name, nil

@@ -1,6 +1,7 @@
 package ctl
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
@@ -48,7 +49,9 @@ func Status(opts Options, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "unit=%s\n", unit)
 		fmt.Fprintln(stdout, daemonSummary(opts))
 		selected, err := opts.installedRelease()
-		if err != nil {
+		if errors.Is(err, errNoInstallation) {
+			selected = "none"
+		} else if err != nil {
 			selected = "invalid"
 		}
 		fmt.Fprintf(stdout, "generation=%s\n", selected)
