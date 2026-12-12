@@ -97,7 +97,7 @@ type Host struct {
 	lost      map[execenv.ID]*environment
 	lostCount int
 	draining  bool
-	lock      *os.File
+	lock      *hostLock
 	templates *templates
 }
 
@@ -115,6 +115,10 @@ type ensureCall struct {
 // device to be present; Ready and Ensure re-check and fail closed if it is
 // gone. That lets a daemon start and report unusable instead of crashing.
 func New(cfg Config) (*Host, error) {
+	return configuredHost(cfg, func() error { return probePlatform(cfg) }, newProcessLauncher(cfg), allowAttacher{})
+}
+
+func configuredHost(cfg Config, probe func() error, launch launcher, attach attacher) (*Host, error) {
 	if cfg.WorkDir == "" {
 		return nil, execenv.Error("isolated", execenv.ErrInvalid)
 	}
@@ -142,14 +146,14 @@ func New(cfg Config) (*Host, error) {
 		}
 		images[image.ID] = newImageRecord(image)
 	}
-	return newHost(cfg, pool, images, func() error { return probePlatform(cfg) }, newProcessLauncher(cfg), allowAttacher{})
+	return newHost(cfg, pool, images, probe, launch, attach)
 }
 
 // newHost serves cfg.WorkDir with launch. Under the work directory lock it
 // adopts the grants a previous host left running and releases the rest
 // (jailed monitors, mounts, grant links), before any caller can reach it.
 func newHost(cfg Config, pool *capacity.Pool, images map[execenv.Image]*imageRecord, probe func() error, launch launcher, attach attacher) (*Host, error) {
-	lock, err := prepareWorkDir(cfg.WorkDir)
+	lock, err := lockHost(cfg.WorkDir, launch)
 	if err != nil {
 		return nil, execenv.Error("isolated", err)
 	}

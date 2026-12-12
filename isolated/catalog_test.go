@@ -11,7 +11,7 @@ import (
 
 func TestNewRejectsIncompleteCatalog(t *testing.T) {
 	t.Parallel()
-	_, err := New(Config{
+	_, err := fixtureHost(Config{
 		WorkDir:  t.TempDir(),
 		Capacity: execenv.DefaultGrant.Times(1),
 		Images:   []Image{{ID: "default"}},

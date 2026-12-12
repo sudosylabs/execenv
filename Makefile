@@ -47,11 +47,11 @@ vet:
 # guest-side proofs are in isolated/network_linux_test.go (root) and
 # TestLiveAllowlistDeniesFromGuest (isolation hardware).
 isolation:
-	EXECENV_ISOLATION=1 go test -tags=isolation -count=1 ./isolated ./daemon
+	EXECENV_ISOLATION=1 go test -p 1 -tags=isolation -count=1 ./isolated ./daemon
 
 # Guest-side allowlist proof. Needs root and ip/iptables. Not part of check.
 network:
-	go test -count=1 ./isolated -run 'TestDeniedDestinationUnreachableFromGuestSide|TestLiveAllowlistDeniesFromGuest'
+	EXECENV_NETWORK=1 unshare --net -- sh -ec 'ip link set lo up; go test -tags=network -count=1 ./isolated -run "^TestDeniedDestinationUnreachableFromGuestSide$$"'
 
 # Certification path: a bootstrapped host through the daemon and remote
 # client. Requires fixture disks; missing paths fail instead of skip.

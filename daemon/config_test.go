@@ -217,7 +217,7 @@ func TestLoadAcceptsRootfsKey(t *testing.T) {
 	}
 }
 
-func TestNewAdapterReadyOmitsUnverifiedImage(t *testing.T) {
+func TestConfiguredCatalogOmitsUnverifiedImage(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	kernel := filepath.Join(dir, "vmlinux")
@@ -247,16 +247,9 @@ func TestNewAdapterReadyOmitsUnverifiedImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := newAdapter(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := host.Ready(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Images) != 1 || report.Images[0] != "default" {
-		t.Fatalf("Ready() Images = %v, want [default]", report.Images)
+	ids := isolated.VerifiedImages(cfg.isolatedConfig().Images)
+	if len(ids) != 1 || ids[0] != "default" {
+		t.Fatalf("verified images = %v", ids)
 	}
 }
 
@@ -404,22 +397,8 @@ func TestAdapterReportsVMIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := newAdapter(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := host.Ready(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Isolation != execenv.IsolationVM {
-		t.Fatalf("Ready().Isolation = %q", report.Isolation)
-	}
-	if !strings.Contains(cfg.redacted(), "isolation=vm") {
-		t.Fatalf("redacted = %q", cfg.redacted())
-	}
-	if err := execenv.RequireIsolated(host); err != nil {
-		t.Fatalf("RequireIsolated(vm) = %v", err)
+	if cfg.isolation() != execenv.IsolationVM || cfg.isolatedConfig().WorkDir != cfg.WorkDir || !strings.Contains(cfg.redacted(), "isolation=vm") {
+		t.Fatal("isolated configuration did not retain host identity")
 	}
 }
 

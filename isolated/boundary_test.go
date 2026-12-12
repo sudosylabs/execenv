@@ -174,7 +174,7 @@ func TestEnsurePassesWorkspaceDiskAndRevokeRemovesIt(t *testing.T) {
 func TestNewRejectsUndersizedDisk(t *testing.T) {
 	t.Parallel()
 	image := writeCatalogImage(t, t.TempDir(), "default", "root")
-	if _, err := New(Config{WorkDir: t.TempDir(), Images: []Image{image}, Capacity: execenv.DefaultGrant, Defaults: execenv.Resources{CPUMillis: 1000, MemoryBytes: 512 << 20, DiskBytes: minDiskBytes - 1}}); !errors.Is(err, execenv.ErrInvalid) {
+	if _, err := fixtureHost(Config{WorkDir: t.TempDir(), Images: []Image{image}, Capacity: execenv.DefaultGrant, Defaults: execenv.Resources{CPUMillis: 1000, MemoryBytes: 512 << 20, DiskBytes: minDiskBytes - 1}}); !errors.Is(err, execenv.ErrInvalid) {
 		t.Fatalf("New() error = %v, want ErrInvalid", err)
 	}
 }
@@ -182,7 +182,7 @@ func TestNewRejectsUndersizedDisk(t *testing.T) {
 func TestReadyReportsVMIsolation(t *testing.T) {
 	t.Parallel()
 	image := writeCatalogImage(t, t.TempDir(), "default", "root")
-	host, err := New(Config{WorkDir: t.TempDir(), Images: []Image{image}, Capacity: execenv.DefaultGrant})
+	host, err := fixtureHost(Config{WorkDir: t.TempDir(), Images: []Image{image}, Capacity: execenv.DefaultGrant})
 	if err != nil {
 		t.Fatal(err)
 	}

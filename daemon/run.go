@@ -128,32 +128,36 @@ func newAdapter(cfg Config) (execenv.Host, error) {
 		if cfg.WorkDir == "" {
 			return nil, execenv.Error("adapter", execenv.ErrInvalid)
 		}
-		images := make([]isolated.Image, 0, len(cfg.Images))
-		for _, image := range cfg.Images {
-			images = append(images, isolated.Image{
-				ID:     execenv.Image(image.ID),
-				Kernel: image.Kernel,
-				Rootfs: image.Rootfs,
-				Hash:   image.Hash,
-			})
-		}
-		return isolated.New(isolated.Config{
-			SeedStagingBytes:   cfg.SeedStagingBytes,
-			SeedStagingEntries: cfg.SeedStagingEntries,
-			Images:             images,
-			Capacity:           cfg.totals(),
-			Defaults:           cfg.GrantDefaults.contract(),
-			GrantMax:           cfg.GrantMax.contract(),
-			WorkDir:            cfg.WorkDir,
-			Device:             cfg.Device,
-			Runtime:            cfg.Runtime,
-			Supervisor:         cfg.Supervisor,
-			Mkfs:               cfg.Mkfs,
-			JailUIDBase:        cfg.JailUIDBase,
-			Shapes:             append([]isolated.Shape(nil), cfg.Shapes...),
-			Allow:              append([]string(nil), cfg.Allow...),
-		})
+		return isolated.New(cfg.isolatedConfig())
 	default:
 		return nil, execenv.Error("adapter", execenv.ErrInvalid)
+	}
+}
+
+func (cfg Config) isolatedConfig() isolated.Config {
+	images := make([]isolated.Image, 0, len(cfg.Images))
+	for _, image := range cfg.Images {
+		images = append(images, isolated.Image{
+			ID:     execenv.Image(image.ID),
+			Kernel: image.Kernel,
+			Rootfs: image.Rootfs,
+			Hash:   image.Hash,
+		})
+	}
+	return isolated.Config{
+		SeedStagingBytes:   cfg.SeedStagingBytes,
+		SeedStagingEntries: cfg.SeedStagingEntries,
+		Images:             images,
+		Capacity:           cfg.totals(),
+		Defaults:           cfg.GrantDefaults.contract(),
+		GrantMax:           cfg.GrantMax.contract(),
+		WorkDir:            cfg.WorkDir,
+		Device:             cfg.Device,
+		Runtime:            cfg.Runtime,
+		Supervisor:         cfg.Supervisor,
+		Mkfs:               cfg.Mkfs,
+		JailUIDBase:        cfg.JailUIDBase,
+		Shapes:             append([]isolated.Shape(nil), cfg.Shapes...),
+		Allow:              append([]string(nil), cfg.Allow...),
 	}
 }

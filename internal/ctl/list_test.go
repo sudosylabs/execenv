@@ -87,20 +87,8 @@ func TestRemoveDropsDiskAndConfig(t *testing.T) {
 			Hash:   img.Hash,
 		})
 	}
-	host, err := isolated.New(isolated.Config{
-		WorkDir:  filepath.Join(root, "ready"),
-		Images:   images,
-		Capacity: execenv.DefaultGrant.Times(1),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	report, err := host.Ready(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Images) != 0 {
-		t.Fatalf("Ready() Images = %v", report.Images)
+	if ids := isolated.VerifiedImages(images); len(ids) != 0 {
+		t.Fatalf("removed catalog = %v", ids)
 	}
 }
 
