@@ -235,9 +235,15 @@ func (s *server) launchOf(pid int) (launch, bool) {
 // environment is the workload's base environment with the spec's added.
 func environment(scratch, dir string, spec execenv.ProcessSpec) []string {
 	base := map[string]string{
-		"HOME": scratch,
-		"PWD":  dir,
-		"PATH": os.Getenv("PATH"),
+		"HOME":   scratch,
+		"TMPDIR": scratch,
+		"PWD":    dir,
+		"PATH":   os.Getenv("PATH"),
+	}
+	// Direct commands do not source login profiles. Guest init restores
+	// the catalog's toolchain directories before starting the agent.
+	if java := os.Getenv("JAVA_HOME"); java != "" {
+		base["JAVA_HOME"] = java
 	}
 	if spec.PTY != nil {
 		base["TERM"] = "xterm-256color"

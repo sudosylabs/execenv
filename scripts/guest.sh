@@ -23,6 +23,15 @@ mount -t tmpfs -o size=16m,mode=0755,nosuid,nodev tmpfs /run || exit 1
 mkdir -p /run/execenv/disk /run/execenv/home || exit 1
 export HOME=/run/execenv/home
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Filesystem export drops container ENV. Reconstruct the advertised
+# toolchains for both direct commands and interactive shells.
+if [ -x /usr/local/go/bin/go ]; then
+	export PATH=/usr/local/go/bin:$PATH
+fi
+if [ -x /opt/java/openjdk/bin/java ]; then
+	export JAVA_HOME=/opt/java/openjdk
+	export PATH=$JAVA_HOME/bin:$PATH
+fi
 mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null || exit 1
 cd / || exit 1
 exec /usr/local/bin/execenv guest-init -home /workspace -disk-home /run/execenv/disk/workspace -scratch /run/execenv/home -content /run/execenv/disk/content -contain-workload
