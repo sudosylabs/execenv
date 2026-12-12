@@ -1,14 +1,17 @@
 package ctl
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/sudosylabs/execenv/daemon"
 	"github.com/sudosylabs/execenv/internal/hostplatform"
+	"github.com/sudosylabs/execenv/isolated"
 )
 
 // Current is the only selection point. Stable executable and configuration
@@ -94,6 +97,9 @@ func (o Options) priorRelease(next string) (string, error) {
 	}
 	cfg, err := loadHost(o.configPath())
 	if err != nil {
+		return "", err
+	}
+	if err := o.repairLegacyCatalog(&cfg); err != nil {
 		return "", err
 	}
 	path, err := o.newRelease()
@@ -204,6 +210,27 @@ func (m *maintenance) selectRelease() error {
 func (m *maintenance) activate() error {
 	o := m.opts
 	if m.Generation != "" {
+		// A service may have been started by a supervisor after the
+		// manager died. Reacquire the recorded owner before replaying.
+		if _, err := o.operate(daemon.OperatorStatus); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			reply, err := daemon.HoldAdmission(ctx, o.socketPath(), m.Owner)
+			if err != nil {
+				return err
+			}
+			if reply.State != daemon.DrainDrained || reply.Grants != 0 {
+				return errGrantsLive
+			}
+			if o.unitActive() && !m.Restart {
+				m.Restart = true
+				if err := m.Save(o.configPath()); err != nil {
+					return err
+				}
+			}
+		} else if err := o.checkUpgrade(); err != nil {
+			return err
+		}
 		if err := m.selectRelease(); err != nil {
 			return err
 		}
@@ -260,6 +287,28 @@ func Rollback(opts Options, stdout io.Writer) (result error) {
 			return errors.New("finish interrupted maintenance with upgrade first")
 		}
 		m = &maintenance{opts, record}
+		if _, err := opts.operate(daemon.OperatorStatus); err != nil && !opts.unitActive() {
+			// The operator may have stopped a failed service in order
+			// to return to a release without startup acknowledgement.
+			m.Restart = false
+		}
+		active, err := opts.selected("current")
+		if err != nil {
+			return err
+		}
+		if active == "" {
+			// The very first intent can precede creation of the legacy
+			// selector. All front paths still refer to the original files.
+			m.Generation = ""
+			m.Previous = ""
+			if err := m.finish(); err != nil {
+				return err
+			}
+			if stdout != nil {
+				fmt.Fprintln(stdout, "rollback=complete")
+			}
+			return nil
+		}
 	} else {
 		previous, err = opts.selected("previous")
 		if err != nil {
@@ -288,4 +337,73 @@ func Rollback(opts Options, stdout io.Writer) (result error) {
 		fmt.Fprintln(stdout, "rollback=complete")
 	}
 	return nil
+}
+
+// An older manager may have installed a verified pair under umask 0077.
+// Retain a readable rollback copy without chmod on a possibly shared inode.
+func (o Options) repairLegacyCatalog(cfg *daemon.Config) error {
+	base := filepath.Join(o.State, "images")
+	for i, img := range cfg.Images {
+		if catalogAssetReady(img.Kernel) && catalogAssetReady(img.Rootfs) {
+			continue
+		}
+		dir := filepath.Dir(img.Kernel)
+		if filepath.Dir(dir) != base || filepath.Dir(img.Rootfs) != dir {
+			continue
+		}
+		if hash, owned := o.ownedDirectory(dir); !owned || hash != img.Hash {
+			continue
+		}
+		if got, err := isolated.Digest(img.Kernel, img.Rootfs); err != nil || got != img.Hash {
+			continue
+		}
+		budget, err := availableCatalogBytes(base, cfg.CatalogBytes)
+		if err != nil {
+			return err
+		}
+		stage, err := os.MkdirTemp(base, ".catalog-")
+		if err != nil {
+			return err
+		}
+		if err := o.markDirectory(stage, img.Hash); err != nil {
+			return err
+		}
+		for name, path := range map[string]string{"kernel": img.Kernel, "rootfs": img.Rootfs} {
+			if err := copyArtifact(path, filepath.Join(stage, name), budget); err != nil {
+				return err
+			}
+		}
+		img.Kernel, img.Rootfs = filepath.Join(stage, "kernel"), filepath.Join(stage, "rootfs")
+		if !catalogImageReady(img) {
+			return errors.New("cannot verify repaired rollback artifacts")
+		}
+		if err := os.Chmod(stage, 0o755); err != nil {
+			return err
+		}
+		if err := hostplatform.SyncDir(stage); err != nil {
+			return err
+		}
+		if err := hostplatform.SyncDir(base); err != nil {
+			return err
+		}
+		cfg.Images[i] = img
+	}
+	return nil
+}
+
+func copyArtifact(src, dst string, budget *catalogBudget) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return errors.New("cannot open legacy catalog file")
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(catalogWriter{out, budget}, in)
+	if err == nil {
+		err = publishMode(out)
+	}
+	return errors.Join(err, out.Close())
 }

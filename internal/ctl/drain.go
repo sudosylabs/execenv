@@ -79,7 +79,7 @@ func restartVerdict(active bool, reply daemon.OperatorReply, err error) error {
 		if !active {
 			return nil
 		}
-		return fmt.Errorf("cannot ask the running daemon whether grants are live (%v); pass --force to restart anyway", err)
+		return fmt.Errorf("cannot ask the running daemon whether grants are live (%v); --force cannot establish maintenance ownership", err)
 	}
 	if reply.Grants > 0 && !reply.Durable {
 		if reply.State == daemon.DrainServing {

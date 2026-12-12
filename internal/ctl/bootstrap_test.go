@@ -591,3 +591,28 @@ func TestMkfsPreflightAndStatusUseConfiguredFormatter(t *testing.T) {
 		t.Fatalf("status ignored a broken configured formatter: %v, %s", err, out.String())
 	}
 }
+
+func TestBootstrapSetupFailureCanRetryBeforeStartingTheUnit(t *testing.T) {
+	opts := testOpts(t, t.TempDir())
+	opts.NoStart = false
+	t.Setenv("PATH", opts.binDir())
+	mustWrite(t, filepath.Join(opts.binDir(), "systemctl"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	if err := os.MkdirAll(opts.unitPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Bootstrap(opts, nil); err == nil {
+		t.Fatal("invalid unit destination accepted")
+	}
+	if err := opts.requireIdle(); err != nil {
+		t.Fatal("incomplete bootstrap requires activation of a missing unit")
+	}
+	if err := os.Remove(opts.unitPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := Bootstrap(opts, nil); err == nil || !strings.Contains(err.Error(), "daemon-reload") {
+		t.Fatalf("fake supervisor failure: %v", err)
+	}
+	if err := Upgrade(opts, nil); err == nil || !strings.Contains(err.Error(), "daemon-reload") {
+		t.Fatalf("replay did not retry unit registration: %v", err)
+	}
+}

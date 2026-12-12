@@ -23,8 +23,9 @@ The persistent flag overrides `EXECENV_MANIFEST_SHA256`. On a pinned
 channel the manager checks the exact manifest bytes before trusting
 binary checksums or the index digest. It rejects a missing index checksum,
 changed index, malformed checksum or duplicate filename. The authenticated
-index supplies the kernel and filesystem digest and any ordered part
-digests. A later addition to a release can change the manifest. Verify
+index supplies the combined kernel and filesystem digest. The manager
+also checks the kernel and individual disk or part checksums against the
+pinned manifest, including the file boundary on cached artifacts. A later addition to a release can change the manifest. Verify
 the replacement independently before changing the pin.
 
 Without a pin, the release source remains part of the trust boundary.
@@ -115,7 +116,8 @@ three phases.
 | `publishing` | The manager recorded the selected and previous releases or an in-place configuration change. | Replay selection if needed, restart a previously active service and wait for its acknowledgement. |
 | `confirmed` | Activation completed or the service was intentionally offline. | Finish releasing the matching hold without republishing. |
 
-A managed restart has up to 90 seconds to acknowledge this maintenance
+The status output shows the selected `generation` and the pending
+`maintenance` phase. A managed restart has up to 90 seconds to acknowledge this maintenance
 request. The daemon checks the running executable against its selected
 configuration, recovers the adapter and initializes the remote server.
 Only after the server reaches its accept loop does the operator socket
@@ -128,7 +130,9 @@ still be unavailable for new grants.
 
 After an interrupted update, leave the record in place. Use the same
 layout flags and run `sudo ./execenvctl upgrade` to finish the recorded
-operation from local files. A recovered command reports
+operation from local files. Use the standalone target manager in this
+step. During the first migration the installed link may still select the
+older manager. A recovered command reports
 `upgraded=recovered`. Review the selected release and repeat the original
 command if interruption preceded publication. Do not remove pending
 records manually or redirect individual binary links.

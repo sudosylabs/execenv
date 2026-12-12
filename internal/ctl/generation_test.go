@@ -128,3 +128,59 @@ func TestCatalogSavePreservesCurrentSelector(t *testing.T) {
 		t.Fatal("catalog update modified the retained generation")
 	}
 }
+
+func TestRollbackReversesAnInterruptedActivation(t *testing.T) {
+	for _, step := range []string{"intent", "execenv", "current"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+			opts := releaseFixture(t, bootstrappedWithFixture(t, t.TempDir()))
+			fault := errors.New("stop")
+			opts.afterPublish = func(at string) error {
+				if at == step {
+					return fault
+				}
+				return nil
+			}
+			if err := Upgrade(opts, nil); !errors.Is(err, fault) {
+				t.Fatalf("missing fault: %v", err)
+			}
+			opts.afterPublish = nil
+			if err := Rollback(opts, nil); err != nil {
+				t.Fatal(err)
+			}
+			checkRelease(t, opts, false)
+			if err := opts.requireIdle(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRollbackRepairsLegacyPrivateCatalog(t *testing.T) {
+	t.Parallel()
+	opts := releaseFixture(t, bootstrappedWithFixture(t, t.TempDir()))
+	doc, err := loadHost(opts.configPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := doc.Images[0]
+	if err := os.Remove(filepath.Join(filepath.Dir(img.Rootfs), ownershipFile)); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{img.Kernel, img.Rootfs} {
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Upgrade(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := Rollback(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	checkRelease(t, opts, false)
+	again, err := loadHost(opts.configPath())
+	if err != nil || !catalogImageReady(again.Images[0]) {
+		t.Fatal("legacy rollback image was unusable")
+	}
+}

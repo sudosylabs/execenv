@@ -47,6 +47,21 @@ func Status(opts Options, stdout io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "unit=%s\n", unit)
 		fmt.Fprintln(stdout, daemonSummary(opts))
+		selected, err := opts.selected("current")
+		if err != nil {
+			selected = "invalid"
+		} else if selected == "" {
+			selected = "flat"
+		}
+		fmt.Fprintf(stdout, "generation=%s\n", selected)
+		pending, err := hostplatform.ReadMaintenance(opts.configPath())
+		phase := pending.Phase
+		if err != nil {
+			phase = "invalid"
+		} else if phase == "" {
+			phase = "none"
+		}
+		fmt.Fprintf(stdout, "maintenance=%s\n", phase)
 		fmt.Fprintf(stdout, "installed=%s\n", joinIDs(installedIDs(opts)))
 		fmt.Fprintf(stdout, "release=%s\n", stampRelease())
 	}

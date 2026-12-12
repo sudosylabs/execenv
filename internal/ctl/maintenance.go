@@ -106,7 +106,11 @@ func (m *maintenance) abort(result *error) {
 
 func (m *maintenance) restart() error {
 	o := m.opts
-	if o.Reload != nil {
+	if m.Enable {
+		if err := startUnit(o); err != nil {
+			return err
+		}
+	} else if o.Reload != nil {
 		if err := o.Reload(); err != nil {
 			return err
 		}
@@ -132,7 +136,7 @@ func (m *maintenance) waitReady() error {
 	for {
 		reply, err := daemon.Operate(ctx, o.socketPath(), daemon.OperatorStatus)
 		if err == nil && reply.Activation == m.Acknowledgement() && (m.Generation == "" || reply.Generation == m.Generation) &&
-			(reply.State == daemon.DrainDrained || reply.State == daemon.DrainDraining) {
+			(reply.State == daemon.DrainDrained || reply.State == daemon.DrainDraining || m.Phase == hostplatform.Confirmed && reply.State == daemon.DrainServing) {
 			return nil
 		}
 		select {
@@ -153,6 +157,13 @@ func (o Options) recoverMaintenance() (bool, error) {
 	m := &maintenance{o, record}
 	if m.Phase == hostplatform.Publishing {
 		return true, m.activate()
+	}
+	if m.Phase == hostplatform.Confirmed && m.Restart {
+		if _, err := o.operate(daemon.OperatorStatus); err != nil {
+			if err := m.restart(); err != nil {
+				return true, err
+			}
+		}
 	}
 	if m.Phase == hostplatform.Holding {
 		if _, err := o.operate(daemon.OperatorStatus); err == nil {

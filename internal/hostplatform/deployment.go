@@ -21,6 +21,7 @@ type Maintenance struct {
 	Previous   string
 	Phase      string
 	Restart    bool
+	Enable     bool
 	Reopen     bool
 }
 

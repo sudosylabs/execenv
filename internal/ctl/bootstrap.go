@@ -146,7 +146,7 @@ func Bootstrap(opts Options, stdout io.Writer) (result error) {
 	opts.Device = cmp.Or(opts.Device, existing.Device)
 	opts.Mkfs = cmp.Or(opts.Mkfs, existing.Mkfs)
 	opts = opts.resolved()
-	if requestedState != "" && existing.WorkDir != "" && filepath.Clean(existing.WorkDir) != opts.workDir() {
+	if requestedState != "" && existing.WorkDir != "" && filepath.Dir(filepath.Clean(existing.WorkDir)) != filepath.Clean(requestedState) {
 		return wrap("bootstrap", errors.New("changing --state requires draining and stopping the daemon, migrating its state and updating work_dir and operator_socket offline"))
 	}
 	if existing.Security == securityTLS && (!fileExists(existing.TLSCert) || !fileExists(existing.TLSKey)) {
@@ -238,9 +238,8 @@ func Bootstrap(opts Options, stdout io.Writer) (result error) {
 	if err := installExecenv(opts); err != nil {
 		return err
 	}
-	if m != nil {
+	if m != nil && !starting {
 		m.Phase = hostplatform.Publishing
-		m.Restart = m.Restart || starting
 		if err := m.Save(opts.configPath()); err != nil {
 			return err
 		}
@@ -256,6 +255,16 @@ func Bootstrap(opts Options, stdout io.Writer) (result error) {
 	}
 	if err := writeUnit(opts); err != nil {
 		return rollbackActivation(err)
+	}
+	if starting {
+		// A fresh unit cannot be restarted until its executable and
+		// configuration exist and the unit file itself is durable.
+		m.Phase = hostplatform.Publishing
+		m.Restart = true
+		m.Enable = true
+		if err := m.Save(opts.configPath()); err != nil {
+			return err
+		}
 	}
 	if err := startUnit(opts); err != nil {
 		return rollbackActivation(err)
@@ -433,10 +442,7 @@ func writeUnit(opts Options) error {
 		"\n" +
 		"[Install]\n" +
 		"WantedBy=multi-user.target\n"
-	if err := os.WriteFile(opts.unitPath(), []byte(body), 0o644); err != nil {
-		return wrap("bootstrap", err)
-	}
-	return nil
+	return wrap("bootstrap", writeAtomic(opts.unitPath(), []byte(body), 0o644))
 }
 
 func startUnit(opts Options) error {
@@ -466,15 +472,30 @@ func installFile(src, dest string, mode os.FileMode) error {
 	if err != nil {
 		return wrap("bootstrap", err)
 	}
-	tmp := dest + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
-		return wrap("bootstrap", err)
+	return wrap("bootstrap", writeAtomic(dest, data, mode))
+}
+
+func writeAtomic(dest string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(dest)
+	tmp, err := os.CreateTemp(dir, ".install-")
+	if err != nil {
+		return err
 	}
-	if err := os.Rename(tmp, dest); err != nil {
-		_ = os.Remove(tmp)
-		return wrap("bootstrap", err)
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Chmod(mode)
 	}
-	return os.Chmod(dest, mode)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp.Name(), dest); err != nil {
+		return err
+	}
+	return hostplatform.SyncDir(dir)
 }
 
 func sameFile(a, b string) bool {
