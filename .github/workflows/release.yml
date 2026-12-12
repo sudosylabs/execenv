@@ -15,11 +15,28 @@ permissions:
   contents: read
 
 jobs:
-  stamp:
-    runs-on: ubuntu-latest
+  validate:
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Validate the exact candidate commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]]
+          make check
+          scripts/check-compatibility
+
+  stamp:
+    needs: validate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Stamp linux binaries
@@ -33,12 +50,29 @@ jobs:
             file "$binary" | grep -q 'statically linked' \
               || { echo "$binary must be statically linked" >&2; exit 1; }
           done
-      - uses: actions/upload-artifact@v4
+      - name: Install checked inventory tool
+        run: scripts/install-syft
+      - name: Produce per-binary inventories and preserve dependency notices
+        env:
+          SYFT_CHECK_FOR_APP_UPDATE: "false"
+        run: |
+          for binary in execenv execenvctl; do
+            syft scan --quiet "file:$binary" -o "spdx-json=$binary.spdx.json"
+          done
+          scripts/release-evidence binaries .
+          CGO_ENABLED=0 go build -o catalog-acceptance scripts/testdata/acceptance/main.go
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-binaries
           path: |
             execenv
             execenvctl
+            catalog-acceptance
+            *.spdx.json
+            binaries.notices.tar.gz
+            binaries.provenance.json
+            LICENSE
+            NOTICE
 
   bake:
     needs: stamp
@@ -57,16 +91,18 @@ jobs:
 
   assemble:
     needs: bake
-    runs-on: ubuntu-latest
+    environment: distribution-review
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-binaries
           path: release-out
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
+          pattern: disk-*
       - name: Assemble layout
         env:
           TAG: ${{ github.ref_name }}
@@ -74,37 +110,41 @@ jobs:
           chmod +x scripts/assemble-release release-out/execenv release-out/execenvctl
           ./release-out/execenvctl --version | grep -F "tag=$TAG" \
             || { echo "unstamped binary; refusing publish" >&2; exit 1; }
-          vmlinux=""
-          for f in artifacts/disk-*/vmlinux-*; do
-            [ -f "$f" ] || continue
-            vmlinux=$f
-            break
+          cp artifacts/disk-fixture/vmlinux-fixture release-out/vmlinux
+          cp artifacts/disk-fixture/{kernel.config,kernel.provenance.json,vmlinux.spdx.json} release-out/
+          for id in fixture python node go java; do
+            dir="artifacts/disk-$id"
+            cmp -s "$dir/vmlinux-$id" release-out/vmlinux
+            cmp -s "$dir/kernel.config" release-out/kernel.config
+            cp "$dir/rootfs-$id.ext4" "$dir/$id."{spdx.json,notices.tar.gz,provenance.json} release-out/
           done
-          test -n "$vmlinux" || { echo "missing kernel artifact" >&2; exit 1; }
-          cp "$vmlinux" release-out/vmlinux
-          for f in artifacts/disk-*/rootfs-*.ext4; do
-            [ -f "$f" ] || continue
-            cp "$f" release-out/
-          done
+          scripts/release-evidence check release-out
+      - name: Verify reviewed source availability and assemble the authenticated set
+        env:
+          RELEASE_REVIEW_JSON: ${{ vars.RELEASE_REVIEW_JSON }}
+        run: |
+          scripts/release-evidence review release-out
           scripts/assemble-release release-out
           mkdir release-assets
           while read -r sum name; do
             mv -- "release-out/$name" release-assets/
           done < release-out/SHA256SUMS
           mv release-out/SHA256SUMS release-assets/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: execenv-catalog
           path: release-assets/
 
   publish:
     needs: assemble
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: execenv-catalog
           path: release-out
@@ -127,11 +167,25 @@ jobs:
           tag_name: ${{ github.ref_name }}
           draft: true
           make_latest: false
+      - name: Verify all checksums before signing
+        run: cd release-out && sha256sum --status --check SHA256SUMS
+      - name: Attest the exact asset set
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: release-out/SHA256SUMS
+          create-storage-record: false
+          show-summary: false
+      - name: Attest the release manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release-out/SHA256SUMS
+          create-storage-record: false
+          show-summary: false
       - name: Verify and publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          (cd release-out && sha256sum --check SHA256SUMS)
+          (cd release-out && sha256sum --status --check SHA256SUMS)
           sh scripts/upload-release-assets "$TAG" release-out/*
           gh release edit "$TAG" --draft=false --latest=false

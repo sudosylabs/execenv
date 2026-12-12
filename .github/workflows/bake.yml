@@ -1,29 +1,24 @@
-# CI-only bake of one catalog Image. The grant Host never runs this.
-# Callers supply the linux Agent artifact; this workflow does not restamp.
+# Reusable production bake. Dummy smoke tests never reach the hardware runner.
 name: bake
-
 on:
   workflow_call:
     inputs:
       id:
-        description: Catalog id to bake
         required: true
         type: string
       kernel:
-        description: pin (KERNEL_URL) or dummy (PR smoke only)
+        description: pin for production or dummy for fixture smoke only
         required: true
         type: string
       agent_artifact:
-        description: Artifact that contains the linux execenv binary
         required: false
         type: string
         default: linux-binaries
       runner:
         required: false
         type: string
-        default: ubuntu-latest
+        default: ubuntu-24.04
       source:
-        description: Container source when the id has no Dockerfile
         required: false
         type: string
         default: ""
@@ -31,7 +26,6 @@ on:
       KERNEL_URL:
         required: false
       KERNEL_CONFIG_URL:
-        description: The .config the pinned vmlinux was built from (optional)
         required: false
 
 permissions:
@@ -40,72 +34,81 @@ permissions:
 jobs:
   bake:
     runs-on: ${{ inputs.runner }}
+    env:
+      CATALOG_ID: ${{ inputs.id }}
+      SOURCE: ${{ inputs.source }}
+      KERNEL_MODE: ${{ inputs.kernel }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.agent_artifact }}
-      - name: Install bake tools
+      - name: Validate bake mode and tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y e2fsprogs
-          if ! command -v docker >/dev/null || ! docker info >/dev/null 2>&1; then
-            sudo apt-get install -y docker.io
-            sudo systemctl start docker || sudo service docker start
-          fi
-          docker info
+          case "$KERNEL_MODE:$CATALOG_ID" in
+            dummy:fixture) ;;
+            pin:fixture|pin:python|pin:node|pin:go|pin:java|pin:default) test "$GITHUB_REF_TYPE" = tag ;;
+            *) echo 'invalid catalog mode' >&2; exit 1 ;;
+          esac
+          command -v docker
           command -v mkfs.ext4
-          chmod +x execenv scripts/bake scripts/check-kernel-config
-      - name: Kernel
+          command -v readelf
+          chmod +x execenv
+          mkdir bake-out art
+      - name: Prepare smoke-only kernel
+        if: inputs.kernel == 'dummy'
+        run: dd if=/dev/zero of=bake-out/vmlinux bs=1k count=64
+      - name: Verify the reviewed kernel and matching configuration
+        if: inputs.kernel == 'pin'
         env:
           KERNEL_URL: ${{ secrets.KERNEL_URL }}
           KERNEL_CONFIG_URL: ${{ secrets.KERNEL_CONFIG_URL }}
-          KERNEL_MODE: ${{ inputs.kernel }}
+          KERNEL_PROVENANCE_JSON: ${{ vars.KERNEL_PROVENANCE_JSON }}
         run: |
-          mkdir -p bake-out
-          case "$KERNEL_MODE" in
-          pin)
-            test -n "$KERNEL_URL" || { echo "set secret KERNEL_URL to a versioned vmlinux URL" >&2; exit 1; }
-            curl -fsSL "$KERNEL_URL" -o bake-out/vmlinux
-            test -s bake-out/vmlinux
-            # Fail the bake when the guest kernel lacks a required option;
-            # balloon and page reporting gaps only warn.
-            if [ -n "$KERNEL_CONFIG_URL" ]; then
-              curl -fsSL "$KERNEL_CONFIG_URL" -o bake-out/kernel.config
-              scripts/check-kernel-config bake-out/kernel.config
-            else
-              echo "KERNEL_CONFIG_URL not set; guest kernel options unchecked" >&2
-            fi
-            ;;
-          dummy)
-            dd if=/dev/zero of=bake-out/vmlinux bs=1k count=64
-            ;;
-          *)
-            echo "kernel must be pin or dummy" >&2
-            exit 1
-            ;;
-          esac
-      - name: Bake ${{ inputs.id }}
-        env:
-          CATALOG_ID: ${{ inputs.id }}
-          SOURCE: ${{ inputs.source }}
+          scripts/production-kernel bake-out
+          scripts/install-syft
+      - name: Resolve immutable image and bake
         run: |
-          mkdir -p art
+          args=(--id "$CATALOG_ID" --kernel bake-out/vmlinux --out result --agent ./execenv)
           if [ -n "$SOURCE" ]; then
-            scripts/bake --out "bake-${CATALOG_ID}" --kernel bake-out/vmlinux \
-              --id "$CATALOG_ID" --source "$SOURCE" --agent ./execenv
+            scripts/release-evidence snapshot bake-out --id "$CATALOG_ID" --source "$SOURCE"
+            args+=(--source "$(cat bake-out/image-ref)")
           else
-            df=catalog/${CATALOG_ID}/Dockerfile
-            if [ "$CATALOG_ID" = "fixture" ] && [ ! -f "$df" ]; then
-              df=scripts/testdata/Dockerfile
-            fi
-            test -f "$df" || { echo "no Dockerfile for $CATALOG_ID" >&2; exit 1; }
-            scripts/bake --out "bake-${CATALOG_ID}" --kernel bake-out/vmlinux \
-              --id "$CATALOG_ID" --dockerfile "$df" --agent ./execenv
+            scripts/release-evidence snapshot bake-out --id "$CATALOG_ID" --recipe "catalog/$CATALOG_ID/Dockerfile"
+            args+=(--dockerfile bake-out/Dockerfile)
           fi
-          cp "bake-${CATALOG_ID}/rootfs.ext4" "art/rootfs-${CATALOG_ID}.ext4"
-          cp bake-out/vmlinux "art/vmlinux-${CATALOG_ID}"
-      - uses: actions/upload-artifact@v4
+          if [ "$KERNEL_MODE" = pin ]; then
+            args+=(--evidence-dir art)
+            cp bake-out/{kernel.config,kernel.provenance.json,vmlinux.spdx.json} art/
+            cp "bake-out/$CATALOG_ID.provenance.json" art/
+          fi
+          scripts/bake "${args[@]}"
+          mv result/rootfs.ext4 "art/rootfs-$CATALOG_ID.ext4"
+          mv result/vmlinux "art/vmlinux-$CATALOG_ID"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: disk-${{ inputs.id }}
           path: art/
+          if-no-files-found: error
+
+  accept:
+    needs: bake
+    if: inputs.kernel == 'pin'
+    environment: catalog-acceptance
+    runs-on: [self-hosted, linux, x64, execenv-acceptance]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.agent_artifact }}
+          path: tools
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: disk-${{ inputs.id }}
+          path: disk
+      - name: Boot the exact release disk and exercise the language toolchain
+        env:
+          CATALOG_ID: ${{ inputs.id }}
+        run: |
+          chmod +x tools/catalog-acceptance
+          sudo -n -- ./tools/catalog-acceptance "$CATALOG_ID" "disk/vmlinux-$CATALOG_ID" "disk/rootfs-$CATALOG_ID.ext4"
