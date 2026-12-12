@@ -22,7 +22,7 @@ cd "$repo"
 [[ $(uname -sm) == 'Linux x86_64' ]] || fail "Linux x86_64 required"
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
     fail "run only on a disposable GitHub-hosted runner"
-for tool in python3 mkfs.ext4 sudo docker readelf; do
+for tool in python3 mkfs.ext4 sudo docker readelf curl tar make gcc; do
     command -v "$tool" >/dev/null || fail "missing $tool"
 done
 sudo -n true || fail "noninteractive sudo is unavailable"
