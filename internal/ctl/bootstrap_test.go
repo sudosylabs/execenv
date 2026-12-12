@@ -18,10 +18,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/daemon"
+	"github.com/sudosylabs/execenv/internal/hostplatform"
+	"github.com/sudosylabs/execenv/internal/testhost"
+	"github.com/sudosylabs/execenv/memory"
 	"github.com/sudosylabs/execenv/remote"
 )
 
@@ -383,49 +388,79 @@ func TestBootstrapKeepsCertificateOnlyMode(t *testing.T) {
 			t.Fatal("bootstrap changed TLS key material")
 		}
 	}
-	verifyCertificateOnlyDaemon(t, cfg, clientCert)
+	installed, err := daemon.Load(opts.configPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyCertificateOnlyDaemon(t, installed, clientCert)
+}
+
+// The TLS fixture needs the production credential selection and remote
+// wire, without a machine lock or real monitor and network recovery.
+type certificateFixtureHost struct{ execenv.Host }
+
+func (certificateFixtureHost) Capabilities() execenv.Capabilities {
+	return execenv.Capabilities{Isolated: true}
 }
 
 func verifyCertificateOnlyDaemon(t *testing.T, cfg daemon.Config, cert tls.Certificate) {
 	t.Helper()
+	serverTLS, err := hostplatform.ServerTLS(cfg.TLSCert, cfg.TLSKey, cfg.TLSClientCA, cfg.Token != "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serverTLS.ClientAuth != tls.RequireAndVerifyClientCert {
+		t.Fatal("server does not require client certificates")
+	}
+	host, err := testhost.New(t, memory.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Listen = ln.Addr().String()
-	_ = ln.Close()
-	cfg.OperatorSocket = ""
+	defer ln.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- daemon.Run(ctx, cfg, nil) }()
-	defer func() { cancel(); <-done }()
+	go func() {
+		done <- remote.Serve(ctx, ln, certificateFixtureHost{host}, remote.ServerConfig{
+			Security: remote.SecurityTLS, TLS: serverTLS, Token: []byte(cfg.Token),
+		})
+	}()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("certificate-only listener: %v", err)
+		}
+	}()
 	roots := x509.NewCertPool()
 	pemBytes, err := os.ReadFile(cfg.TLSCert)
 	if err != nil || !roots.AppendCertsFromPEM(pemBytes) {
 		t.Fatal("invalid bootstrap TLS certificate")
 	}
-	for {
-		conn, err := net.DialTimeout("tcp", cfg.Listen, 100*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("certificate-only daemon did not listen")
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
 	rcfg := remote.Config{
-		Address: cfg.Listen, Security: remote.SecurityTLS, Timeout: time.Second,
-		TLS: &tls.Config{ServerName: "execenv", RootCAs: roots, MinVersion: tls.VersionTLS13},
+		Address: ln.Addr().String(), Security: remote.SecurityTLS, Timeout: time.Second,
+		TLS: &tls.Config{ServerName: "execenv", RootCAs: roots, MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}},
 	}
-	if rejected, err := remote.New(rcfg); err == nil {
+	// With no credential source, New refuses locally before dialing.
+	// Offer a callback that responds to the server's certificate request
+	// with an empty chain so this assertion exercises the TLS handshake.
+	anonymous := rcfg
+	anonymous.TLS = rcfg.TLS.Clone()
+	anonymous.TLS.Certificates = nil
+	var requested atomic.Bool
+	anonymous.TLS.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		requested.Store(true)
+		return &tls.Certificate{}, nil
+	}
+	if rejected, err := remote.New(anonymous); err == nil {
 		_ = rejected.Close()
 		t.Fatal("daemon accepted a connection without a verified client certificate")
 	}
-	rcfg.TLS.Certificates = []tls.Certificate{cert}
+	if !requested.Load() {
+		t.Fatal("anonymous client did not reach certificate authentication")
+	}
 	client, err := remote.New(rcfg)
 	if err != nil {
 		t.Fatalf("verified client failed authentication: %v", err)

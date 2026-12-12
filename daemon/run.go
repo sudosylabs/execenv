@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"log/slog"
 	"net"
@@ -63,29 +61,10 @@ func serveListener(ctx context.Context, ln net.Listener, inner execenv.Host, cfg
 		Token:    []byte(cfg.Token),
 	}
 	if cfg.security() == remote.SecurityTLS {
-		cert, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
+		tlsConfig, err := hostplatform.ServerTLS(cfg.TLSCert, cfg.TLSKey, cfg.TLSClientCA, cfg.Token != "")
 		if err != nil {
 			_ = ln.Close()
-			return execenv.Error("tls", execenv.ErrInvalid)
-		}
-		tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
-		if cfg.TLSClientCA != "" {
-			raw, err := os.ReadFile(cfg.TLSClientCA)
-			if err != nil {
-				_ = ln.Close()
-				return execenv.Error("tls", execenv.ErrInvalid)
-			}
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM(raw) {
-				_ = ln.Close()
-				return execenv.Error("tls", execenv.ErrInvalid)
-			}
-			tlsConfig.ClientCAs = pool
-			if cfg.Token == "" {
-				tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
-			} else {
-				tlsConfig.ClientAuth = tls.VerifyClientCertIfGiven
-			}
+			return err
 		}
 		server.TLS = tlsConfig
 	}
