@@ -944,10 +944,10 @@ func (*DeleteSeedResponse) Descriptor() ([]byte, []int) {
 }
 
 type HelloRequest struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	RequiredFeatures []string               `protobuf:"bytes,1,rep,name=required_features,json=requiredFeatures,proto3" json:"required_features,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Protocol      uint32                 `protobuf:"varint,2,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HelloRequest) Reset() {
@@ -980,20 +980,19 @@ func (*HelloRequest) Descriptor() ([]byte, []int) {
 	return file_execenv_v1_host_proto_rawDescGZIP(), []int{14}
 }
 
-func (x *HelloRequest) GetRequiredFeatures() []string {
+func (x *HelloRequest) GetProtocol() uint32 {
 	if x != nil {
-		return x.RequiredFeatures
+		return x.Protocol
 	}
-	return nil
+	return 0
 }
 
 type HelloResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// protocol is the major version of this schema the host serves.
-	Protocol      uint32   `protobuf:"varint,1,opt,name=protocol,proto3" json:"protocol,omitempty"`
-	Features      []string `protobuf:"bytes,2,rep,name=features,proto3" json:"features,omitempty"`
-	Isolated      bool     `protobuf:"varint,3,opt,name=isolated,proto3" json:"isolated,omitempty"`
-	Release       string   `protobuf:"bytes,4,opt,name=release,proto3" json:"release,omitempty"`
+	Protocol      uint32 `protobuf:"varint,1,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	Isolated      bool   `protobuf:"varint,3,opt,name=isolated,proto3" json:"isolated,omitempty"`
+	Release       string `protobuf:"bytes,4,opt,name=release,proto3" json:"release,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1033,13 +1032,6 @@ func (x *HelloResponse) GetProtocol() uint32 {
 		return x.Protocol
 	}
 	return 0
-}
-
-func (x *HelloResponse) GetFeatures() []string {
-	if x != nil {
-		return x.Features
-	}
-	return nil
 }
 
 func (x *HelloResponse) GetIsolated() bool {
@@ -1892,14 +1884,13 @@ const file_execenv_v1_host_proto_rawDesc = "" +
 	"\x05seeds\x18\x01 \x03(\v2\x10.execenv.v1.SeedR\x05seeds\"+\n" +
 	"\x11DeleteSeedRequest\x12\x16\n" +
 	"\x06digest\x18\x01 \x01(\tR\x06digest\"\x14\n" +
-	"\x12DeleteSeedResponse\";\n" +
-	"\fHelloRequest\x12+\n" +
-	"\x11required_features\x18\x01 \x03(\tR\x10requiredFeatures\"}\n" +
+	"\x12DeleteSeedResponse\"C\n" +
+	"\fHelloRequest\x12\x1a\n" +
+	"\bprotocol\x18\x02 \x01(\rR\bprotocolJ\x04\b\x01\x10\x02R\x11required_features\"q\n" +
 	"\rHelloResponse\x12\x1a\n" +
 	"\bprotocol\x18\x01 \x01(\rR\bprotocol\x12\x1a\n" +
-	"\bfeatures\x18\x02 \x03(\tR\bfeatures\x12\x1a\n" +
 	"\bisolated\x18\x03 \x01(\bR\bisolated\x12\x18\n" +
-	"\arelease\x18\x04 \x01(\tR\arelease\"\x12\n" +
+	"\arelease\x18\x04 \x01(\tR\areleaseJ\x04\b\x02\x10\x03R\bfeatures\"\x12\n" +
 	"\x10GetReportRequest\"\xfe\x04\n" +
 	"\x06Report\x12\x16\n" +
 	"\x06usable\x18\x01 \x01(\bR\x06usable\x12\x16\n" +

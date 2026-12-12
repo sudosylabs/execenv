@@ -11,9 +11,6 @@ import (
 	"github.com/sudosylabs/execenv/internal/wire"
 )
 
-// FeatureFiles is a host that serves the plain file API.
-const FeatureFiles = "files"
-
 // Host side.
 
 func (h *server) Stat(ctx context.Context, req *connect.Request[execenvv1.StatRequest]) (*connect.Response[execenvv1.FileInfo], error) {

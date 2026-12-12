@@ -111,16 +111,12 @@ func runProcessAPI(t *testing.T, factory Factory) {
 	t.Run("release frees only the completed process named", func(t *testing.T) {
 		host := factory(t, Config{})
 		env, fence := occupyRunning(t, host, "release")
-		releaser, ok := env.(execenv.ProcessReleaser)
-		if !ok {
-			t.Skip("host has no completed-process release capability")
-		}
 		shell := StartShell(t, env, fence, "retained")
 		info, err := env.Process(t.Context(), "retained")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := releaser.ReleaseProcess(t.Context(), fence, info); !errors.Is(err, execenv.ErrBusy) {
+		if err := env.ReleaseProcess(t.Context(), fence, info); !errors.Is(err, execenv.ErrBusy) {
 			t.Fatalf("releasing live shell: %v", err)
 		}
 		if err := env.SignalProcess(t.Context(), fence, "retained", execenv.SignalKill); err != nil {
@@ -133,7 +129,7 @@ func runProcessAPI(t *testing.T, factory Factory) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		for {
-			err := releaser.ReleaseProcess(ctx, fence, info)
+			err := env.ReleaseProcess(ctx, fence, info)
 			if err == nil {
 				break
 			}
@@ -142,14 +138,14 @@ func runProcessAPI(t *testing.T, factory Factory) {
 			}
 			time.Sleep(time.Millisecond)
 		}
-		if err := releaser.ReleaseProcess(ctx, fence, info); err != nil {
+		if err := env.ReleaseProcess(ctx, fence, info); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := env.Process(ctx, info.Tag); !errors.Is(err, execenv.ErrNotFound) {
 			t.Fatalf("released process: %v", err)
 		}
 		StartShell(t, env, fence, info.Tag)
-		if err := releaser.ReleaseProcess(ctx, fence, info); !errors.Is(err, execenv.ErrConflict) {
+		if err := env.ReleaseProcess(ctx, fence, info); !errors.Is(err, execenv.ErrConflict) {
 			t.Fatalf("stale release: %v", err)
 		}
 		if _, err := env.Start(ctx, fence, execenv.ProcessSpec{Tag: "huge", PTY: &execenv.Window{Cols: 512, Rows: 512}}); !errors.Is(err, execenv.ErrInvalid) {

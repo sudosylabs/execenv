@@ -69,7 +69,7 @@ when a directory sync can fail.
 
 `Report.Operations` is a host snapshot. Counters start over with the host.
 Timing totals use elapsed nanoseconds and can overlap. Compare successive
-samples from the same host instance. Older peers can omit all fields.
+samples from the same host instance.
 
 * `Transitions`, `UnconfirmedTransitions` and `TransitionNanos` cover
   control commits. Check `UnconfirmedGrants` for current reconciliation

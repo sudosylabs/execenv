@@ -12,9 +12,6 @@ import (
 	"github.com/sudosylabs/execenv/internal/wire"
 )
 
-// FeatureSeed is a host that keeps seeds.
-const FeatureSeed = "seed"
-
 func seedTo(s execenv.Seed) *execenvv1.Seed {
 	return &execenvv1.Seed{Digest: s.Digest, Bytes: s.Bytes, Entries: s.Entries}
 }

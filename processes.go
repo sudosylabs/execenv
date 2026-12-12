@@ -255,15 +255,6 @@ func ValidateProcessSpec(spec ProcessSpec) error {
 	return nil
 }
 
-// ProcessReleaser frees a completed process's retained history and screen.
-// The identity is Tag, PID and Started as returned by Start or Process.
-// A missing tag is already released. A different incarnation returns
-// ErrConflict. Running, draining or still attached processes return ErrBusy.
-// A remote host without release support returns ErrFeature.
-type ProcessReleaser interface {
-	ReleaseProcess(ctx context.Context, fence ProjectionFence, process ProcessInfo) error
-}
-
 // ValidateProcessIdentity checks the fields that identify a retained process.
 func ValidateProcessIdentity(info ProcessInfo) error {
 	if len(info.Tag) > MaxTagBytes || validateName(info.Tag) != nil || !validPID(info.PID) || info.Started.IsZero() {

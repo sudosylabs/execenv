@@ -15,9 +15,6 @@ func (e *remoteEnv) ReleaseProcess(ctx context.Context, fence execenv.Projection
 	if err := e.guard(fence); err != nil {
 		return err
 	}
-	if !e.client.processRelease {
-		return execenv.ErrFeature
-	}
 	if err := execenv.ValidateProcessIdentity(info); err != nil {
 		return err
 	}
@@ -34,15 +31,11 @@ func (h *server) ReleaseProcess(ctx context.Context, req *connect.Request[execen
 	if err != nil {
 		return nil, wire.Error(err)
 	}
-	releaser, ok := env.(execenv.ProcessReleaser)
-	if !ok {
-		return nil, wire.Error(execenv.ErrFeature)
-	}
 	info := execenv.ProcessInfo{Tag: req.Msg.GetTag(), PID: int(req.Msg.GetPid()), Started: req.Msg.GetStarted().AsTime()}
 	if req.Msg.GetStarted().CheckValid() != nil || execenv.ValidateProcessIdentity(info) != nil {
 		return nil, wire.Error(execenv.ErrInvalid)
 	}
-	if err := releaser.ReleaseProcess(ctx, fence, info); err != nil {
+	if err := env.ReleaseProcess(ctx, fence, info); err != nil {
 		return nil, wire.Error(err)
 	}
 	return connect.NewResponse(&execenvv1.ReleaseProcessResponse{}), nil

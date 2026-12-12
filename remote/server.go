@@ -22,28 +22,7 @@ import (
 )
 
 // protocol is the major version of the schema in proto/execenv/v1.
-const protocol = 4
-
-// Features this host offers. A client names the ones it needs in Hello.
-const (
-	FeatureProcessRelease = "process_release"
-	FeatureControl        = "control"
-	FeatureJournal        = "journal"
-	FeatureProcessLog     = "process_log"
-	// FeatureObserveWait is a host whose Observe waits for a change.
-	FeatureObserveWait = "observe_wait"
-	// FeatureObservationTag is a host that names, on each observation, the
-	// started process the change's writer descends from, where it can.
-	FeatureObservationTag = "observation_tag"
-	// FeatureOverwrite is a host whose projection can overwrite the
-	// guest's unconfirmed changes and discard their observations.
-	FeatureOverwrite       = "projection_overwrite"
-	FeaturePortConnections = "port_connections"
-)
-
-var requiredFeatures = []string{FeaturePortConnections, FeatureControl, FeatureJournal, FeatureProcess, FeatureProcessLog, FeatureSeed, FeatureFiles, FeatureScreen, FeatureGrants, FeatureObserveWait, FeatureObservationTag, FeatureOverwrite}
-
-var features = append(requiredFeatures[:len(requiredFeatures):len(requiredFeatures)], FeatureProcessRelease)
+const protocol = 5
 
 // Window sizes for HTTP/2 flow control. The host receives uploads and
 // keystrokes; uploads need the large window.
@@ -326,26 +305,14 @@ func (h *server) remember(env execenv.Env) {
 // HostService
 
 func (h *server) Hello(_ context.Context, req *connect.Request[execenvv1.HelloRequest]) (*connect.Response[execenvv1.HelloResponse], error) {
-	for _, want := range req.Msg.GetRequiredFeatures() {
-		if !offered(want) {
-			return nil, wire.WithDetail(connect.NewError(connect.CodeFailedPrecondition, execenv.ErrFeature), &execenvv1.ErrorDetail{Sentinel: "feature", Feature: want})
-		}
+	if req.Msg.GetProtocol() != protocol {
+		return nil, wire.Error(execenv.ErrFeature)
 	}
 	return connect.NewResponse(&execenvv1.HelloResponse{
 		Protocol: protocol,
-		Features: features,
 		Isolated: h.inner.Capabilities().Isolated,
 		Release:  execenv.Release,
 	}), nil
-}
-
-func offered(feature string) bool {
-	for _, f := range features {
-		if f == feature {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *server) GetReport(ctx context.Context, _ *connect.Request[execenvv1.GetReportRequest]) (*connect.Response[execenvv1.Report], error) {

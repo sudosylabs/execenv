@@ -97,7 +97,6 @@ type Report struct {
 // OperationalStats has no per-grant labels. Nanos fields are cumulative
 // elapsed nanoseconds. UnconfirmedGrants and PendingObservations are
 // gauges. The latter uses each held grant's latest observed cursors.
-// An older peer can omit this snapshot, leaving all fields zero.
 type OperationalStats struct {
 	Transitions            uint64
 	UnconfirmedTransitions uint64
@@ -240,6 +239,11 @@ type Env interface {
 	Revoke(ctx context.Context) error
 	Files
 	Processes
+	// ReleaseProcess frees a completed process's history and screen. Supply
+	// Tag, PID and Started as returned by Start or Process. A missing tag
+	// succeeds. A replacement returns ErrConflict. Live, draining and
+	// attached processes return ErrBusy.
+	ReleaseProcess(ctx context.Context, fence ProjectionFence, process ProcessInfo) error
 	// ConnectPort opens a stream to the grant's loopback. The fence
 	// is checked when it opens. The context controls the stream's lifetime.
 	ConnectPort(ctx context.Context, fence ProjectionFence, port int) (PortConn, error)

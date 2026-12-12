@@ -45,7 +45,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$GITHUB_REF" = "refs/tags/$TAG"
           make check
-          scripts/check-compatibility
           scripts/fetch-release-inputs published
           if jq -e '.images[] | select(.id == "default")' published/index.json >/dev/null; then
             echo "published=true" >> "$GITHUB_OUTPUT"

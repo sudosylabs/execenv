@@ -2,18 +2,15 @@
 
 The public client and daemon use the same Connect services under
 `proto/execenv/v1`. Authenticate each request. Use TLS outside a private
-loopback lab. Begin with Hello, require protocol **4**, and check the
-features needed by the client. Release and build strings are diagnostic.
-A server can offer additional features and fields. In particular, check
-for `process_release` before using ReleaseProcess. An absent operations
-report means the peer supplied no measurements.
+loopback lab. Begin with Hello. Send protocol **5** and verify that
+the response also specifies **5**. Every implementation must support
+ReleaseProcess and include operations in GetReport. Release and build
+strings are diagnostic. A version mismatch returns the feature error.
 
 The internal guest protocol is **7**. The host checks that version and
-the journal and process facilities before admission. Rebuild images with
-the matching helper. Drain older installations and upgrade images and
-binaries together as described in [operations](operations.md). Public
-cross-version tests exercise both client directions against the pinned
-release. They do not establish guest compatibility.
+the journal and process facilities before admission. Build images with
+the matching helper. Upgrade images and binaries together as described
+in [operations](operations.md).
 
 ## Failures and retries
 

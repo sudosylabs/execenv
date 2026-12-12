@@ -44,7 +44,7 @@ func TestCompressedAndPlainEnvelopes(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			// Exercise framing independently of application validation with a
 			// protobuf whose encoded size can be varied one byte at a time.
-			h := connect.NewUnaryHandler(path, func(ctx context.Context, r *connect.Request[execenvv1.HelloRequest]) (*connect.Response[execenvv1.HelloResponse], error) {
+			h := connect.NewUnaryHandler(path, func(ctx context.Context, r *connect.Request[execenvv1.HelloResponse]) (*connect.Response[execenvv1.HelloResponse], error) {
 				return connect.NewResponse(&execenvv1.HelloResponse{}), nil
 			}, Limits())
 			srv := httptest.NewServer(h)
@@ -55,9 +55,9 @@ func TestCompressedAndPlainEnvelopes(t *testing.T) {
 				if gzip {
 					opts = append(opts, connect.WithSendGzip())
 				}
-				c := connect.NewClient[execenvv1.HelloRequest, execenvv1.HelloResponse](srv.Client(), srv.URL+path, opts...)
+				c := connect.NewClient[execenvv1.HelloResponse, execenvv1.HelloResponse](srv.Client(), srv.URL+path, opts...)
 				for _, n := range []int{limit - 1, limit, limit + 1} {
-					msg := &execenvv1.HelloRequest{RequiredFeatures: []string{strings.Repeat("x", n-4)}}
+					msg := &execenvv1.HelloResponse{Release: strings.Repeat("x", n-4)}
 					if proto.Size(msg) != n {
 						t.Fatal("incorrect envelope fixture")
 					}

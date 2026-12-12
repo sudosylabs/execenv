@@ -1,12 +1,7 @@
 # Release acceptance
 
-The tag workflow runs `make check` at the tag commit and checks compatibility with
-v0.9.1 before stamping either binary. The pinned baseline commit is
-`14de579135d4cba4543983e9e90df3b8f917372d`. With that tag available locally,
-`scripts/check-compatibility` compares the schemas and builds a loopback
-fixture against both trees. Each client exercises the other daemon's
-handshake, grant lifecycle, process output, exit and error details. The current
-client also checks the optional release operation against the older server.
+The tag workflow runs the generated schema check, tests, race detector
+and vet at the exact candidate commit before stamping binaries.
 
 ## Production prerequisites
 

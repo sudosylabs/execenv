@@ -62,7 +62,7 @@ uncertain replies, cancellation and retention.
 | P09 | Reserve history, cells, metadata and retained instances through reader closure or explicit release. | [Budgets](../internal/procs/budget_test.go) and [tag churn](../internal/procs/retention_bench_test.go) |
 | W01 | Bound encoded and decoded messages on both services. | [Envelope limits](../internal/wire/limits_test.go) |
 | W02 | Reject missing specs and nil streams before use. | [Missing specs](../remote/missing_test.go) and [nil bodies](../execenvtest/publication.go) |
-| W03 | Specify scoped revoke, partial input and negotiated release. | [Cross-version fixture](../scripts/testdata/compat/main.go) |
+| W03 | Specify scoped revoke, partial input and mandatory release. | [Handshake](../remote/auth_test.go) and [process contract](../execenvtest/run.go) |
 | W04 | Bound receipt, watcher and transfer bookkeeping. | [Registry](../remote/registry_test.go), [watch backlog](../internal/grants/hub_test.go) and [transfer locks](../internal/files/files_test.go) |
 
 ## Isolation and operations

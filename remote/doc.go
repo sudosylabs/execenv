@@ -14,9 +14,8 @@
 // terminal whose output nobody reads fills its own window and stalls only
 // itself, while the host keeps reading the shell into its history.
 //
-// A client says Hello first and names the features it needs. A host that
-// lacks one refuses at once with ErrFeature. Versions are checked by
-// feature, not by release stamp.
+// Both ends check the same protocol version during Hello. A mismatch
+// returns ErrFeature. Release stamps are diagnostic.
 //
 // Every request carries a bearer token, or the connection a verified client
 // certificate. Each error carries the name of its execenv sentinel, so the

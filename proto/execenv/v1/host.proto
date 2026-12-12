@@ -10,9 +10,7 @@ option go_package = "github.com/sudosylabs/execenv/internal/gen/execenv/v1;exece
 
 // HostService is one machine that occupies grants.
 service HostService {
-  // Hello is the first call a client makes. It names the features the
-  // client needs; the host refuses with failed_precondition and an
-  // ErrorDetail naming the first one it does not offer.
+  // Both ends require the same protocol version before using the host.
   rpc Hello(HelloRequest) returns (HelloResponse);
   rpc GetReport(GetReportRequest) returns (Report);
   // EnsureGrant creates the grant named by the spec, or returns it when it
@@ -115,13 +113,16 @@ message DeleteSeedRequest {
 message DeleteSeedResponse {}
 
 message HelloRequest {
-  repeated string required_features = 1;
+  reserved 1;
+  reserved "required_features";
+  uint32 protocol = 2;
 }
 
 message HelloResponse {
   // protocol is the major version of this schema the host serves.
   uint32 protocol = 1;
-  repeated string features = 2;
+  reserved 2;
+  reserved "features";
   bool isolated = 3;
   string release = 4;
 }

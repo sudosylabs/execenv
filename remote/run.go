@@ -14,12 +14,6 @@ import (
 	"github.com/sudosylabs/execenv/internal/wire"
 )
 
-// FeatureProcess is a host that runs processes by tag.
-const FeatureProcess = "process"
-
-// FeatureScreen is a host that reads a terminal process's screen.
-const FeatureScreen = "screen"
-
 // Host side. Every call is stateless: a process lives on the host, not on
 // the connection that started it, and an attachment is one stream.
 

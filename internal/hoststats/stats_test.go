@@ -29,8 +29,4 @@ func TestOperationalReport(t *testing.T) {
 	if wire.ReportFrom(encoded).Operations != got {
 		t.Fatal("wire dropped counters")
 	}
-	encoded.Operations = nil
-	if wire.ReportFrom(encoded).Operations != (execenv.OperationalStats{}) {
-		t.Fatal("old host reported activity")
-	}
 }

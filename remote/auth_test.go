@@ -43,11 +43,11 @@ func TestWrongTokenIsRefused(t *testing.T) {
 	}
 }
 
-func TestHelloRefusesAFeatureTheHostDoesNotOffer(t *testing.T) {
+func TestHelloRefusesAnotherProtocol(t *testing.T) {
 	addr := serveToken(t, "secret")
 	client, _ := httpClient(Config{Address: addr, Security: SecurityInsecureLocal, Token: []byte("secret")}, interactiveStreamWindow)
 	host := execenvv1connect.NewHostServiceClient(client, "http://"+addr)
-	_, err := host.Hello(context.Background(), connect.NewRequest(&execenvv1.HelloRequest{RequiredFeatures: []string{FeatureJournal, "teleport"}}))
+	_, err := host.Hello(context.Background(), connect.NewRequest(&execenvv1.HelloRequest{Protocol: protocol + 1}))
 	if !errors.Is(wire.HostError("hello", err), execenv.ErrFeature) {
 		t.Fatalf("Hello() error = %v, want ErrFeature", err)
 	}
@@ -56,8 +56,8 @@ func TestHelloRefusesAFeatureTheHostDoesNotOffer(t *testing.T) {
 		t.Fatal("refusal carries no detail")
 	}
 	value, _ := cerr.Details()[0].Value()
-	if detail, ok := value.(*execenvv1.ErrorDetail); !ok || detail.GetFeature() != "teleport" {
-		t.Fatalf("detail = %v, want feature teleport", value)
+	if detail, ok := value.(*execenvv1.ErrorDetail); !ok || detail.GetSentinel() != "feature" {
+		t.Fatalf("detail = %v, want protocol mismatch", value)
 	}
 }
 

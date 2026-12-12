@@ -59,9 +59,7 @@ const (
 
 // HostServiceClient is a client for the execenv.v1.HostService service.
 type HostServiceClient interface {
-	// Hello is the first call a client makes. It names the features the
-	// client needs; the host refuses with failed_precondition and an
-	// ErrorDetail naming the first one it does not offer.
+	// Both ends require the same protocol version before using the host.
 	Hello(context.Context, *connect.Request[v1.HelloRequest]) (*connect.Response[v1.HelloResponse], error)
 	GetReport(context.Context, *connect.Request[v1.GetReportRequest]) (*connect.Response[v1.Report], error)
 	// EnsureGrant creates the grant named by the spec, or returns it when it
@@ -237,9 +235,7 @@ func (c *hostServiceClient) WatchHost(ctx context.Context, req *connect.Request[
 
 // HostServiceHandler is an implementation of the execenv.v1.HostService service.
 type HostServiceHandler interface {
-	// Hello is the first call a client makes. It names the features the
-	// client needs; the host refuses with failed_precondition and an
-	// ErrorDetail naming the first one it does not offer.
+	// Both ends require the same protocol version before using the host.
 	Hello(context.Context, *connect.Request[v1.HelloRequest]) (*connect.Response[v1.HelloResponse], error)
 	GetReport(context.Context, *connect.Request[v1.GetReportRequest]) (*connect.Response[v1.Report], error)
 	// EnsureGrant creates the grant named by the spec, or returns it when it

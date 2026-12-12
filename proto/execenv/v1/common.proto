@@ -67,8 +67,8 @@ message Shortfall {
 // execenv error, for example "conflict" or "capacity".
 message ErrorDetail {
   string sentinel = 1;
-  // feature is the missing feature of a refused Hello.
-  string feature = 2;
+  reserved 2;
+  reserved "feature";
   // shortfall explains a "capacity" refusal.
   Shortfall shortfall = 3;
   // missing_paths are the files a "missing_content" refusal names.
