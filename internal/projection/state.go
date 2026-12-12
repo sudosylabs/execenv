@@ -55,12 +55,12 @@ type State struct {
 	seeding             bool
 	receipts            map[string]receipt
 	proofs              map[uint64]observationProof
-	observationBindings map[uint64]observationProof
+	observationBindings map[uint64][32]byte
 	ignore              *ignore.Rules
 }
 
 func New() *State {
-	return &State{nodes: make(map[string]Node), uploads: make(map[string]upload), receipts: make(map[string]receipt), proofs: make(map[uint64]observationProof), observationBindings: make(map[uint64]observationProof)}
+	return &State{nodes: make(map[string]Node), uploads: make(map[string]upload), receipts: make(map[string]receipt), proofs: make(map[uint64]observationProof), observationBindings: make(map[uint64][32]byte)}
 }
 func (s *State) Initialized() bool  { return s.initialized }
 func (s *State) Cursor() uint64     { return s.cursor }
@@ -249,6 +249,13 @@ func (s *State) Apply(request execenv.ProjectionApply, commit func(Plan) error) 
 		return execenv.ProjectionReceipt{}, err
 	}
 	s.nodes, s.entryIDs = next.nodes, ids
+	// A committed echo needs only the confirmation digest for exact
+	// retries. Its identity is now in the baseline or has been removed.
+	for _, delta := range plan.steps {
+		if delta.echo {
+			delete(s.proofs, delta.cursor)
+		}
+	}
 	s.cursor = request.ThroughWorkspaceCursor
 	value := execenv.ProjectionReceipt{Fence: request.Fence, MutationID: request.MutationID, AppliedWorkspaceCursor: s.cursor, HostCursor: s.hostCursor, Discarded: plan.result.discarded}
 	s.consume(refs)
@@ -261,7 +268,7 @@ func (s *State) Apply(request execenv.ProjectionApply, commit func(Plan) error) 
 func (s *State) applyOne(next *workingTree[Node], ids map[string]struct{}, m execenv.ProjectionMutation, proof *observationProof) (step, error) {
 	current, exists := next.nodes[m.Path]
 	if proof != nil && (proof.digest != normalizedMutation(m) ||
-		m.Operation != execenv.ProjectionCreate && current.Identity != proof.event.NodeIdentity) {
+		m.Operation != execenv.ProjectionCreate && current.Identity != proof.identity) {
 		return step{}, execenv.ErrConflict
 	}
 	if m.Operation != execenv.ProjectionCreate {
@@ -281,7 +288,7 @@ func (s *State) applyOne(next *workingTree[Node], ids map[string]struct{}, m exe
 		}
 		current = Node{EntryID: m.EntryID, Kind: m.Kind, Identity: rand.Text()}
 		if proof != nil {
-			current.Identity = proof.event.NodeIdentity
+			current.Identity = proof.identity
 		}
 		ids[m.EntryID] = struct{}{}
 		delta.Op = tree.OpCreate

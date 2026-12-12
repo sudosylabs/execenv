@@ -9,8 +9,7 @@ import (
 
 type observationProof struct {
 	digest   [32]byte
-	event    execenv.ExecutionObservation
-	mutation execenv.ProjectionMutation
+	identity string
 }
 
 func normalizedMutation(m execenv.ProjectionMutation) [32]byte {
@@ -32,7 +31,7 @@ func (s *State) RegisterObservation(binding execenv.ObservationProjection, looku
 	}
 	digest := normalizedMutation(binding.Mutation)
 	if old, ok := s.observationBindings[binding.HostSequence]; ok {
-		if old.digest != digest {
+		if old != digest {
 			return execenv.ErrConflict
 		}
 		return nil
@@ -84,8 +83,8 @@ func (s *State) RegisterObservation(binding execenv.ObservationProjection, looku
 	// Expected versions are the durable caller outcome's precondition. Successive
 	// accepted edits of one guest identity may advance it beyond the original
 	// capture version; Apply still checks the actual consecutive journal baseline.
-	proof := observationProof{digest: digest, event: event, mutation: m}
+	proof := observationProof{digest: digest, identity: event.NodeIdentity}
 	s.proofs[m.JournalCursor] = proof
-	s.observationBindings[binding.HostSequence] = proof
+	s.observationBindings[binding.HostSequence] = digest
 	return nil
 }
