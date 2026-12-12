@@ -27,6 +27,68 @@ func TestGrantLinkRejectsAnOverlappingHostSubnet(t *testing.T) {
 	}
 }
 
+// Resume recreates a grant's tap while the restored guest still holds the
+// host's address in its neighbour table, so the tap must come up with the
+// planned address every time, not the random one the kernel picks.
+func TestRecreatedTapKeepsItsPlannedAddress(t *testing.T) {
+	att := planSubnet("grant", firstSubnet, nil)
+	other := planSubnet("other", firstSubnet+1, nil)
+	if att.HostMAC == "" || att.HostMAC == att.MAC || att.HostMAC == other.HostMAC {
+		t.Fatalf("host addresses not distinct: %q, guest %q, other %q", att.HostMAC, att.MAC, other.HostMAC)
+	}
+	if _, err := net.ParseMAC(att.HostMAC); err != nil {
+		t.Fatal(err)
+	}
+	create := func() []string {
+		var ops []string
+		run := func(args ...string) error {
+			ops = append(ops, strings.Join(args, " "))
+			return nil
+		}
+		if _, err := createTap(run, att); err != nil {
+			t.Fatal(err)
+		}
+		return ops
+	}
+	first, again := create(), create()
+	if strings.Join(first, "\n") != strings.Join(again, "\n") {
+		t.Fatalf("recreated tap differs:\n%v\n%v", first, again)
+	}
+	set, up := -1, -1
+	for i, op := range first {
+		switch op {
+		case "link set dev " + att.Dev + " address " + att.HostMAC:
+			set = i
+		case "link set dev " + att.Dev + " up":
+			up = i
+		}
+	}
+	if set < 0 || up < set {
+		t.Fatalf("tap is not given its address before it comes up: %v", first)
+	}
+}
+
+func TestTapIsRemovedWhenItsAddressCannotBeSet(t *testing.T) {
+	att := planSubnet("grant", firstSubnet, nil)
+	var deleted bool
+	run := func(args ...string) error {
+		switch strings.Join(args, " ") {
+		case "link set dev " + att.Dev + " address " + att.HostMAC:
+			return errors.New("injected failure")
+		case "link delete " + att.Dev:
+			deleted = true
+		}
+		return nil
+	}
+	tap, err := createTap(run, att)
+	if err == nil || tap == nil {
+		t.Fatalf("createTap = %v", err)
+	}
+	if err := tap(); err != nil || !deleted {
+		t.Fatalf("tap not removed: %v", err)
+	}
+}
+
 func TestOwnedFirewallCleanupRetriesFailedDeletion(t *testing.T) {
 	owned := "fixture"
 	chain := "Efixture"

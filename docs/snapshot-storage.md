@@ -40,6 +40,11 @@ in its saved state. A conflict with another host interface prevents
 thaw until that conflict is resolved. Retirement returns the lease to
 the pool after cleanup succeeds.
 
+Suspension removes the grant's host tap and resume creates it again.
+The subnet also fixes the tap's hardware address, so the resumed guest
+reaches the host at the address it already resolved and doesn't have
+to wait for its neighbour entry to expire.
+
 Recovery reconstructs leases before granting new addresses. A missing
 lease or conflicting claims stop recovery with a network error and
 preserve the records.

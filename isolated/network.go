@@ -80,8 +80,12 @@ func parseDest(raw string) (net.IPNet, error) {
 // netAttach is the host-side path for one allowlist grant. Exported
 // isolated types do not mention the device names inside.
 type netAttach struct {
-	Dev     string
-	MAC     string
+	Dev string
+	MAC string
+	// HostMAC is the host tap's address. It is fixed by the subnet so a
+	// tap recreated on resume answers at the address the restored guest
+	// already has in its neighbour table.
+	HostMAC string
 	GuestIP string
 	HostIP  string
 	Prefix  int
@@ -105,6 +109,7 @@ func planSubnet(id execenv.ID, octet uint8, allow []net.IPNet) netAttach {
 	return netAttach{
 		Dev:     fmt.Sprintf("e%08x", sum),
 		MAC:     fmt.Sprintf("06:00:ac:10:%02x:02", octet),
+		HostMAC: fmt.Sprintf("06:00:ac:10:%02x:01", octet),
 		GuestIP: fmt.Sprintf("169.254.%d.2", octet),
 		HostIP:  fmt.Sprintf("169.254.%d.1", octet),
 		Prefix:  30,

@@ -24,6 +24,7 @@ func TestSubnetLeaseSurvivesSuspensionAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstLease, secondLease := h.links.lease(first), h.links.lease(second)
+	link := *h.attach.(*recordingAttacher).last
 	if firstLease == 0 || secondLease == 0 || firstLease == secondLease {
 		t.Fatal("distinct grants share a lease")
 	}
@@ -53,8 +54,8 @@ func TestSubnetLeaseSurvivesSuspensionAndRestart(t *testing.T) {
 	if _, err := again.Control(t.Context(), execenv.ControlRequest{Fence: fence, State: execenv.ControlRunning}); err != nil {
 		t.Fatal(err)
 	}
-	if got := next.attach.(*recordingAttacher).last.GuestIP; got != planSubnet(second, secondLease, nil).GuestIP {
-		t.Fatal("restored guest address changed")
+	if got := next.attach.(*recordingAttacher).last; got.GuestIP != link.GuestIP || got.HostIP != link.HostIP || got.MAC != link.MAC || got.HostMAC != link.HostMAC || got.Dev != link.Dev {
+		t.Fatalf("restored link changed: %+v, was %+v", got, link)
 	}
 	if err := next.Revoke(t.Context(), first); err != nil {
 		t.Fatal(err)

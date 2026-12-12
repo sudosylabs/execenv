@@ -38,20 +38,36 @@ func setupAllowlist(att netAttach, dests []string) (*netAttach, error) {
 	if addressInUse(att, addrs) {
 		return nil, subnetTaken
 	}
-	if err := runIP("tuntap", "add", "dev", att.Dev, "mode", "tap"); err != nil {
+	tap, err := createTap(runIP, att)
+	if err != nil {
+		if tap != nil {
+			return failedAttach(&att, tap, err)
+		}
 		return nil, err
 	}
-	tap := func() error { return deleteTap(runIP, att.Dev) }
-	fail := func(err error) (*netAttach, error) {
-		return failedAttach(&att, tap, err)
-	}
-	if err := runIP("addr", "add", fmt.Sprintf("%s/%d", att.HostIP, att.Prefix), "dev", att.Dev); err != nil {
-		return fail(err)
-	}
-	if err := runIP("link", "set", "dev", att.Dev, "up"); err != nil {
-		return fail(err)
-	}
 	return guardAttach(att, allow, tap)
+}
+
+// createTap makes the host end of a grant's link and returns its removal.
+// The kernel gives a new tap a random address, so the planned one is set
+// before the link comes up: a guest restored from a suspended machine
+// keeps its neighbour entry for the host and is never asked to re-resolve
+// it. A nil removal means nothing was created.
+func createTap(run func(...string) error, att netAttach) (func() error, error) {
+	if err := run("tuntap", "add", "dev", att.Dev, "mode", "tap"); err != nil {
+		return nil, err
+	}
+	tap := func() error { return deleteTap(run, att.Dev) }
+	for _, args := range [][]string{
+		{"link", "set", "dev", att.Dev, "address", att.HostMAC},
+		{"addr", "add", fmt.Sprintf("%s/%d", att.HostIP, att.Prefix), "dev", att.Dev},
+		{"link", "set", "dev", att.Dev, "up"},
+	} {
+		if err := run(args...); err != nil {
+			return tap, err
+		}
+	}
+	return tap, nil
 }
 
 func addressInUse(att netAttach, addrs []net.Addr) bool {
