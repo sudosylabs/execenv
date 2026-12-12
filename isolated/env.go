@@ -338,11 +338,6 @@ func (e *environment) revoke() error {
 func (e *environment) stop(cause error) (resultErr error) {
 	started := time.Now()
 	defer func() { e.host.metrics.Cleanup(&e.stats, started, resultErr) }()
-	// A failed user revoke must leave the wall deadline armed through
-	// cleanup and receipt persistence. A lost epoch awaits explicit release.
-	if errors.Is(cause, execenv.ErrLost) {
-		e.timer.Stop()
-	}
 	e.mu.Lock()
 	e.revoked = true
 	if errors.Is(cause, execenv.ErrLost) {

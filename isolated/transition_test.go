@@ -149,3 +149,65 @@ func TestFailedManualRevokeLeavesDeadlineArmed(t *testing.T) {
 		t.Errorf("missing retry metrics: %+v %v", r.Operations, err)
 	}
 }
+
+func TestLostStopFailureKeepsDeadlineAndReservation(t *testing.T) {
+	l := &recordingLauncher{}
+	h := testHost(t, func() error { return nil }, l)
+	v, err := h.Ensure(t.Context(), execenv.Spec{ID: "kept", Image: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := v.(*environment)
+	var faults faulttest.Schedule
+	faults.Fail("stop", 1, execenv.ErrUnavailable)
+	e.timer = lifetime.New(func(r lifetime.Reason) { h.expire(e, r) })
+	retried, release := make(chan struct{}), make(chan struct{})
+	var before execenv.Report
+	h.pool.Fill(&before)
+	inst := l.instance(e.id)
+	inst.mu.Lock()
+	inst.stopGate = func() error {
+		if err := faults.Hit("stop"); err != nil {
+			// Make the wall deadline due at the injected failure. The cleanup
+			// lock keeps retirement behind this attempt.
+			e.timer.Start(time.Nanosecond, 0)
+			return err
+		}
+		if faults.Count("stop") == 2 {
+			close(retried)
+			<-release
+		}
+		return nil
+	}
+	inst.mu.Unlock()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	h.lose(e, nil)
+	defer e.timer.Stop()
+	select {
+	case <-retried:
+	case <-time.After(3 * time.Second):
+		t.Fatal("failed stop cancelled the wall deadline")
+	}
+	var during execenv.Report
+	h.pool.Fill(&during)
+	if before.MemoryBytes.Reserved == 0 || before.MemoryBytes.Reserved != during.MemoryBytes.Reserved || before.DiskBytes.Reserved != during.DiskBytes.Reserved {
+		t.Error("reservation released before stop completed")
+	}
+	close(release)
+	select {
+	case <-e.retired:
+	case <-time.After(3 * time.Second):
+		t.Fatal("retry never retired the epoch")
+	}
+	var after execenv.Report
+	h.pool.Fill(&after)
+	if after.MemoryBytes.Reserved != 0 || after.DiskBytes.Reserved != 0 || faults.Count("stop") != 2 {
+		t.Error("failed to release after successful stop")
+	}
+}

@@ -682,6 +682,9 @@ func (h *Host) lose(env *environment, current func() bool) {
 		h.lostCount++
 		h.lost[env.id] = env
 		if err == nil {
+			// Keep the wall retry armed until retirement succeeds. Only
+			// the lost record, with no machine or resources, survives.
+			env.timer.Stop()
 			delete(h.grants, env.id)
 			h.links.release(env.id)
 			h.pool.Release(env.id)
