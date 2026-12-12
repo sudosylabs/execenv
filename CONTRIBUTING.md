@@ -49,6 +49,7 @@ network proofs are opt-in and need a Linux isolation host.
 make check          # generated code, test, race, and vet
 make build          # execenv and execenvctl, stamped when HEAD is a git tag
 make network        # opt-in, dedicated Linux namespace and root
+make process-events # opt-in, Linux process events, root and a C compiler
 make isolation      # opt-in; needs isolation hardware
 make certify        # opt-in; needs fixture disks
 ```
@@ -81,7 +82,8 @@ daemon, or the isolation adapter.
 Read [lifecycle and diagnostics](docs/lifecycle.md) for lock ownership,
 failure injection and recovery. The [wire reference](docs/protocol.md)
 covers compatibility. Changes to release inputs must also follow
-[release acceptance](docs/release-acceptance.md).
+[release acceptance](docs/release-acceptance.md). Use the [review map](docs/audit-coverage.md)
+to locate regression coverage and hardware acceptance procedures.
 
 ## Engineering Expectations
 
