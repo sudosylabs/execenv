@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sudosylabs/execenv"
@@ -49,6 +50,11 @@ type Journal struct {
 	walked   time.Time
 	// unsettled is set when the last capture met changes still under way.
 	unsettled bool
+	// gc serializes the expiry callback with changes to upload ownership,
+	// including the full disk transaction that consumes an upload.
+	gc     sync.Mutex
+	expiry *time.Timer
+	closed bool
 }
 
 // New journals home, keeping bodies in store, which must not be under home.
@@ -90,7 +96,15 @@ func (j *Journal) Stopped(ctx context.Context, effect func() error) error {
 
 // Receive stores a body. It needs no lock: Upload then registers it.
 func (j *Journal) Receive(body io.Reader) (content.Blob, error) {
-	return j.store.Put(body)
+	return j.store.PutPinned(body)
+}
+
+// Release ends the receive pin after successful or failed registration.
+func (j *Journal) Release(blob content.Blob) {
+	j.gc.Lock()
+	defer j.gc.Unlock()
+	j.store.Release(blob)
+	j.sweepLocked()
 }
 
 // missing lists the files next names that are neither in the workspace
@@ -112,11 +126,35 @@ func (j *Journal) missing(current *guesttree.Snapshot, next tree.Snapshot) []str
 	return out
 }
 
-// sweep drops every stored body nothing references any more.
-func (j *Journal) sweep() {
+// sweepLocked reclaims consumed and abandoned uploads. Rearm on the
+// earliest outstanding lease so a full store can recover while idle.
+func (j *Journal) sweepLocked() {
+	if j.closed {
+		return
+	}
 	live := make(map[string]bool)
-	j.state.Live(live)
-	_ = j.store.Sweep(live)
+	next := j.state.Live(live)
+	if err := j.store.SweepUnpinned(live); err != nil {
+		retry := time.Now().Add(time.Minute)
+		if next.IsZero() || retry.Before(next) {
+			next = retry
+		}
+	}
+	if j.expiry != nil {
+		j.expiry.Stop()
+		j.expiry = nil
+	}
+	if !next.IsZero() {
+		var timer *time.Timer
+		timer = time.AfterFunc(time.Until(next), func() {
+			j.gc.Lock()
+			defer j.gc.Unlock()
+			if j.expiry == timer {
+				j.sweepLocked()
+			}
+		})
+		j.expiry = timer
+	}
 }
 
 // Initialized reports whether the projection has been initialized.
@@ -149,7 +187,16 @@ func (j *Journal) Body(fence execenv.ProjectionFence, ref execenv.ContentReferen
 	}
 	return content.Verify(f, blob, execenv.ErrStale), nil
 }
-func (j *Journal) Close() { j.snapshot.Close() }
+func (j *Journal) Close() {
+	j.gc.Lock()
+	defer j.gc.Unlock()
+	j.closed = true
+	if j.expiry != nil {
+		j.expiry.Stop()
+		j.expiry = nil
+	}
+	j.snapshot.Close()
+}
 func (j *Journal) Bind(fence execenv.ProjectionFence) error {
 	if execenv.ValidateProjectionFence(fence) != nil {
 		return execenv.ErrInvalid
@@ -169,12 +216,16 @@ func (j *Journal) Upload(fence execenv.ProjectionFence, blob content.Blob) (exec
 	if err := j.Bind(fence); err != nil {
 		return execenv.ContentReference{}, err
 	}
+	j.gc.Lock()
+	defer j.gc.Unlock()
 	return j.state.Put(blob)
 }
 func (j *Journal) Initialize(ctx context.Context, request execenv.ProjectionInitialization) (execenv.ProjectionReceipt, error) {
 	if err := j.Bind(request.Fence); err != nil {
 		return execenv.ProjectionReceipt{}, err
 	}
+	j.gc.Lock()
+	defer j.gc.Unlock()
 	var receipt execenv.ProjectionReceipt
 	var resultErr error
 	err := j.project(ctx, func() error {
@@ -215,7 +266,7 @@ func (j *Journal) Initialize(ctx context.Context, request execenv.ProjectionInit
 	}
 	if resultErr == nil {
 		// Consumed uploads are no longer needed.
-		j.sweep()
+		j.sweepLocked()
 	}
 	return receipt, resultErr
 }
@@ -226,6 +277,8 @@ func (j *Journal) Apply(ctx context.Context, request execenv.ProjectionApply) (e
 	if receipt, replayed, err := j.state.ReplayApply(request); replayed {
 		return receipt, err
 	}
+	j.gc.Lock()
+	defer j.gc.Unlock()
 	var receipt execenv.ProjectionReceipt
 	var resultErr error
 	err := j.project(ctx, func() error {
@@ -294,7 +347,7 @@ func (j *Journal) Apply(ctx context.Context, request execenv.ProjectionApply) (e
 	}
 	if resultErr == nil {
 		// Consumed uploads are no longer needed.
-		j.sweep()
+		j.sweepLocked()
 	}
 	return receipt, resultErr
 }
@@ -591,7 +644,9 @@ func (j *Journal) Acknowledge(fence execenv.ProjectionFence, through uint64) err
 	if err := j.log.Acknowledge(through); err != nil {
 		return err
 	}
-	j.sweep()
+	j.gc.Lock()
+	defer j.gc.Unlock()
+	j.sweepLocked()
 	return nil
 }
 

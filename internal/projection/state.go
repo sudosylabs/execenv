@@ -87,11 +87,22 @@ func (s *State) Put(blob content.Blob) (execenv.ContentReference, error) {
 }
 
 // Live adds the digest of every body the projection still needs to live:
-// unconsumed uploads.
-func (s *State) Live(live map[string]bool) {
-	for _, u := range s.uploads {
+// unconsumed uploads. It forgets expired references and returns the
+// earliest remaining expiry, or zero when no uploads are outstanding.
+func (s *State) Live(live map[string]bool) time.Time {
+	now := time.Now()
+	var next time.Time
+	for id, u := range s.uploads {
+		if !now.Before(u.expires) {
+			delete(s.uploads, id)
+			continue
+		}
 		live[u.blob.Digest] = true
+		if next.IsZero() || u.expires.Before(next) {
+			next = u.expires
+		}
 	}
+	return next
 }
 
 func (s *State) content(ref *execenv.ContentReference) (content.Blob, error) {

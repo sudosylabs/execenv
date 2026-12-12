@@ -90,6 +90,7 @@ func (e *environment) UploadProjectionContent(ctx context.Context, fence execenv
 	if err != nil {
 		return execenv.ContentReference{}, err
 	}
+	defer e.journal.Release(blob)
 	var ref execenv.ContentReference
 	err = e.journaled(ctx, fence, func() error {
 		var err error

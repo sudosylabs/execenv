@@ -23,6 +23,7 @@ func (w journalWorkspace) UploadProjectionContent(_ context.Context, fence exece
 	if err != nil {
 		return execenv.ContentReference{}, err
 	}
+	defer w.j.Release(blob)
 	return w.j.Upload(fence, blob)
 }
 func (w journalWorkspace) InitializeProjection(ctx context.Context, request execenv.ProjectionInitialization) (execenv.ProjectionReceipt, error) {
