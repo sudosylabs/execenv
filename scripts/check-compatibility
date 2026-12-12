@@ -1,0 +1,21 @@
+#!/bin/sh
+# Check the public schema and run each build's client against the other
+# build's actual daemon on loopback. The baseline tag is pinned independently.
+set -eu
+baseline=v0.9.1
+commit=14de579135d4cba4543983e9e90df3b8f917372d
+test "$(git rev-parse "$baseline^{commit}")" = "$commit" || {
+	echo 'release compatibility baseline differs from reviewed commit' >&2
+	exit 1
+}
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+mkdir "$dir/previous"
+git archive --format=tar "$commit" -o "$dir/baseline.tar"
+tar -xf "$dir/baseline.tar" -C "$dir/previous"
+go run github.com/bufbuild/buf/cmd/buf@v1.74.0 breaking --against "$dir/previous"
+fixture=$PWD/scripts/testdata/compat/main.go
+go build -o "$dir/current" "$fixture"
+(cd "$dir/previous" && go build -o "$dir/released" "$fixture")
+"$dir/current" "$dir/released"
+"$dir/released" "$dir/current"
