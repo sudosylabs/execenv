@@ -9,13 +9,20 @@ data, identities and file contents out of the report.
 ```sh
 make check
 go test -race ./internal/journal ./internal/projection ./isolated ./agent
+go test ./internal/procs -run '^$' -bench '^BenchmarkRetainedProcessChurn$' -benchmem -benchtime=1x -count=3
 go test ./internal/projection -run '^$' -bench '^BenchmarkRetainedPlan$' -benchmem -benchtime=1x -count=5
 EXECENV_JOURNAL_CYCLES=100 EXECENV_JOURNAL_ENTRIES=64 \
   go test -count=1 -v -timeout=10m ./isolated -run '^TestJournalRetentionCycles$'
 GOOS=linux GOARCH=amd64 go test -exec=true -tags=isolation ./isolated
 ```
 
-The benchmark distinguishes live plan size from total allocation. Compare
+The process benchmark fills the terminal reservation ten times using
+distinct tags and 64 KiB of output per terminal. It verifies refusal at
+the limit and measures live heap after the first and last cycles. It
+measures manager history and bookkeeping with synthetic processes. Guest
+screens, monitor overhead and resident memory require separate sampling.
+
+The projection benchmark distinguishes live plan size from total allocation. Compare
 the same matrix and toolchain across revisions. The local retention test
 drives a synthetic launcher through real journal operations and reports
 Go heap samples after collection. The final command only cross-compiles
