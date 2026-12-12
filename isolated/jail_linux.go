@@ -143,9 +143,6 @@ func readUID(status string) (int, error) {
 	scan := bufio.NewScanner(f)
 	for scan.Scan() {
 		line := scan.Text()
-		if strings.HasPrefix(line, "State:") && strings.Contains(line, "Z (zombie)") {
-			return 0, os.ErrProcessDone
-		}
 		if !strings.HasPrefix(line, "Uid:") {
 			continue
 		}

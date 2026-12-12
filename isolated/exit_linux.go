@@ -24,7 +24,13 @@ func procStart(pid int) (uint64, bool) {
 func processStart(pid int) (uint64, error) {
 	body, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, os.ErrProcessDone
+		// An unavailable proc mount alone cannot authorize reclamation.
+		if dead, probeErr := exitedGroup(pid); dead {
+			return 0, os.ErrProcessDone
+		} else if probeErr != nil {
+			return 0, probeErr
+		}
+		return 0, unix.EIO
 	}
 	if err != nil {
 		return 0, err
@@ -40,10 +46,38 @@ func processStart(pid int) (uint64, error) {
 		return 0, unix.EIO
 	}
 	if fields[0] == "Z" || fields[0] == "X" {
-		return 0, os.ErrProcessDone
+		// A zombie leader can still have executing siblings. Only a
+		// process-wide pidfd reports the last thread's exit.
+		dead, err := exitedGroup(pid)
+		if err != nil {
+			return 0, err
+		}
+		if dead {
+			return 0, os.ErrProcessDone
+		}
 	}
 	start, err := strconv.ParseUint(fields[19], 10, 64)
 	return start, err
+}
+
+func exitedGroup(pid int) (bool, error) {
+	fd, err := unix.PidfdOpen(pid, 0)
+	if gone(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer unix.Close(fd)
+	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	n, err := unix.Poll(fds, 0)
+	if err != nil {
+		return false, err
+	}
+	if fds[0].Revents&(unix.POLLNVAL|unix.POLLERR) != 0 {
+		return false, unix.EIO
+	}
+	return n > 0 && fds[0].Revents&unix.POLLIN != 0, nil
 }
 
 // openVerifiedPID pins a kernel identity and then verifies it names the
