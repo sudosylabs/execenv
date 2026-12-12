@@ -72,6 +72,9 @@ func (r *ChunkReader) Read(p []byte) (int, error) {
 
 // Pump sends r in ChunkSize messages until it ends.
 func Pump(r io.Reader, send func([]byte) error) error {
+	if r == nil {
+		return execenv.ErrInvalid
+	}
 	buf := make([]byte, ChunkSize)
 	for {
 		n, err := r.Read(buf)

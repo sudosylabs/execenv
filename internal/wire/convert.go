@@ -225,6 +225,9 @@ func SpecTo(s execenv.Spec) *execenvv1.Spec {
 
 // SpecFrom reports false for an enum outside the schema.
 func SpecFrom(s *execenvv1.Spec) (execenv.Spec, bool) {
+	if s == nil {
+		return execenv.Spec{}, false
+	}
 	network, ok := NetworkFrom(s.GetNetwork())
 	out := execenv.Spec{
 		ID:        execenv.ID(s.GetId()),

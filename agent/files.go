@@ -237,6 +237,9 @@ func (c *Client) streamOut(ctx context.Context, op string, open func(context.Con
 }
 
 func (c *Client) WriteFile(ctx context.Context, fence execenv.ProjectionFence, path string, body io.Reader, opts execenv.WriteOptions) (execenv.FileInfo, error) {
+	if body == nil {
+		return execenv.FileInfo{}, execenv.ErrInvalid
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(c.ctx, cancel)
@@ -302,6 +305,9 @@ func (c *Client) Remove(ctx context.Context, fence execenv.ProjectionFence, path
 }
 
 func (c *Client) Import(ctx context.Context, fence execenv.ProjectionFence, dir string, body io.Reader) error {
+	if body == nil {
+		return execenv.ErrInvalid
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(c.ctx, cancel)

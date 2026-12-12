@@ -195,6 +195,9 @@ func (e *remoteEnv) Export(ctx context.Context, paths []string, codec string) (i
 }
 
 func (e *remoteEnv) WriteFile(ctx context.Context, fence execenv.ProjectionFence, path string, body io.Reader, opts execenv.WriteOptions) (execenv.FileInfo, error) {
+	if body == nil {
+		return execenv.FileInfo{}, execenv.ErrInvalid
+	}
 	if err := e.guard(fence); err != nil {
 		return execenv.FileInfo{}, err
 	}
@@ -241,6 +244,9 @@ func (e *remoteEnv) TransferOffset(ctx context.Context, transferID string) (int6
 }
 
 func (e *remoteEnv) Import(ctx context.Context, fence execenv.ProjectionFence, dir string, archive io.Reader) error {
+	if archive == nil {
+		return execenv.ErrInvalid
+	}
 	if err := e.guard(fence); err != nil {
 		return err
 	}

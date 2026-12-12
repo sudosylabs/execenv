@@ -26,6 +26,15 @@ func (b *pendingBody) Read(p []byte) (int, error) {
 
 // Every adapter must let control advance while an earlier body is in flight.
 func runPublication(t *testing.T, factory Factory) {
+	t.Run("nil file streams are rejected", func(t *testing.T) {
+		v, f := occupyRunning(t, factory(t, Config{}), "missing-body")
+		if _, err := v.WriteFile(t.Context(), f, "file", nil, execenv.WriteOptions{}); !errors.Is(err, execenv.ErrInvalid) {
+			t.Fatalf("write: %v", err)
+		}
+		if err := v.Import(t.Context(), f, "", nil); !errors.Is(err, execenv.ErrInvalid) {
+			t.Fatalf("import: %v", err)
+		}
+	})
 	for _, op := range []string{"write", "import", "upload"} {
 		t.Run("advance during "+op, func(t *testing.T) {
 			v, f := occupyRunning(t, factory(t, Config{}), "advance")
