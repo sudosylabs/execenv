@@ -36,6 +36,8 @@ type grantState struct {
 	// Lost marks a grant whose machine ended without a revoke; it stays
 	// lost across restarts until the caller revokes it.
 	Lost bool `json:"lost,omitempty"`
+	// Subnet retains the guest address across suspension and restarts.
+	Subnet uint8 `json:"subnet,omitempty"`
 	// Suspended says the grant's machine is saved in its grant directory
 	// and not running.
 	Suspended bool `json:"suspended,omitempty"`

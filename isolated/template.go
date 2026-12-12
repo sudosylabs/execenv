@@ -183,7 +183,7 @@ func (h *Host) buildOne(ctx context.Context, builder templateBuilder, rec templa
 	var att *netAttach
 	var retry func(context.Context) error
 	if rec.net {
-		att, err = h.attach.Setup(hold, append([]string(nil), h.cfg.Allow...))
+		att, err = h.setupNetwork(hold, append([]string(nil), h.cfg.Allow...))
 	}
 	if err == nil {
 		bctx, cancel := context.WithTimeout(ctx, templateBuildTimeout)
@@ -200,6 +200,7 @@ func (h *Host) buildOne(ctx context.Context, builder templateBuilder, rec templa
 		if err := att.close(); err != nil {
 			return err
 		}
+		h.links.release(hold)
 		release()
 		return nil
 	}

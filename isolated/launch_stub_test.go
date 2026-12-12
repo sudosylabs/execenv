@@ -439,7 +439,7 @@ type recordingAttacher struct {
 	last   *netAttach
 }
 
-func (a *recordingAttacher) Setup(id execenv.ID, dests []string) (*netAttach, error) {
+func (a *recordingAttacher) Setup(att netAttach, dests []string) (*netAttach, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.setups++
@@ -448,7 +448,7 @@ func (a *recordingAttacher) Setup(id execenv.ID, dests []string) (*netAttach, er
 	if err != nil {
 		return nil, err
 	}
-	att := planAttach(id, allow)
+	att.Allow = allow
 	a.last = &att
 	return &att, nil
 }

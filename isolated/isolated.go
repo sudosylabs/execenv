@@ -103,6 +103,7 @@ type Host struct {
 	lock      *hostLock
 	templates *templates
 	snapshots *snapshotBudget
+	links     subnetPool
 }
 
 type ensureCall struct {
@@ -402,7 +403,7 @@ func (h *Host) Ensure(ctx context.Context, spec execenv.Spec) (execenv.Env, erro
 	var att *netAttach
 	if spec.Network == execenv.NetworkAllowlist {
 		var err error
-		att, err = h.attach.Setup(spec.ID, dests)
+		att, err = h.setupNetwork(spec.ID, dests)
 		env.attach = att
 		if err != nil {
 			return h.completeEnsure(call, env, err)
@@ -540,6 +541,7 @@ func (h *Host) completeEnsure(call *ensureCall, env *environment, err error) (ex
 		// A failed cleanup remains owned until Revoke can finish it.
 		h.grants[call.spec.ID] = env
 	} else {
+		h.links.release(call.spec.ID)
 		h.pool.Release(call.spec.ID)
 	}
 	if err == nil && env.timer != nil {
@@ -644,6 +646,7 @@ func (h *Host) revokeExactWhen(ctx context.Context, env *environment, eligible f
 	delete(h.lost, env.id)
 	close(env.retired)
 	if active {
+		h.links.release(env.id)
 		h.pool.Release(env.id)
 	}
 	h.mu.Unlock()
@@ -674,6 +677,7 @@ func (h *Host) lose(env *environment, current func() bool) {
 		h.lost[env.id] = env
 		if err == nil {
 			delete(h.grants, env.id)
+			h.links.release(env.id)
 			h.pool.Release(env.id)
 		}
 		h.mu.Unlock()

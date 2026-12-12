@@ -30,3 +30,18 @@ or return a capacity error. A refused save leaves the machine frozen
 with its compute reservation. Free space by retiring unused grants, or
 increase provisioned storage and the configured budget. Avoid removing
 live machine files by hand.
+
+## Saved guest addresses
+
+Each allowlisted grant keeps its link subnet while suspended. The host
+has 200 possible subnets. New grants try another free subnet if the
+preferred one is busy. A resumed guest must use the address recorded
+in its saved state. A conflict with another host interface prevents
+thaw until that conflict is resolved. Retirement returns the lease to
+the pool after cleanup succeeds.
+
+Recovery reconstructs leases before granting new addresses. Older
+records use the original deterministic address. If two retained records
+claim the same address, startup fails with a network error and preserves
+the records. Resolve conflicting grants under the original deployment
+before migration.

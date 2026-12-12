@@ -4,7 +4,7 @@ package isolated
 
 import "github.com/sudosylabs/execenv"
 
-func setupAllowlist(execenv.ID, []string) (*netAttach, error) {
+func setupAllowlist(netAttach, []string) (*netAttach, error) {
 	return nil, execenv.ErrUnavailable
 }
 

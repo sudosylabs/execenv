@@ -141,7 +141,7 @@ func (e *environment) resume(ctx context.Context, fence execenv.ProjectionFence)
 	var att *netAttach
 	if e.spec.Network == execenv.NetworkAllowlist {
 		var err error
-		att, err = h.attach.Setup(e.id, append([]string(nil), h.cfg.Allow...))
+		att, err = h.setupNetwork(e.id, append([]string(nil), h.cfg.Allow...))
 		e.mu.Lock()
 		e.attach = att
 		e.mu.Unlock()

@@ -35,6 +35,9 @@ func (h *Host) recover(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
+	if err := h.links.recover(states); err != nil {
+		return err
+	}
 	adopted := map[execenv.ID]instance{}
 	var keep []machine
 	for id, s := range states {
@@ -141,6 +144,7 @@ func (h *Host) tombstone(s grantState) error {
 	if err := clearLostGrant(h.cfg.WorkDir, s.Spec.ID); err != nil {
 		return err
 	}
+	h.links.release(s.Spec.ID)
 	env := &environment{
 		gone:    make(chan struct{}),
 		retired: make(chan struct{}),
@@ -340,7 +344,7 @@ func (e *environment) snapshotState(receipt execenv.ControlReceipt) grantState {
 	s := grantState{
 		Spec: e.spec, BootImage: e.image, Epoch: e.control.Epoch(), Receipt: receipt,
 		Started: e.started, SnapshotReady: e.paused && !e.legacyPause, Paused: e.paused, Suspended: e.suspended, Lost: e.lost,
-		LimitsDirty: e.limitsDirty,
+		LimitsDirty: e.limitsDirty, Subnet: e.host.links.lease(e.id),
 	}
 	if e.inst != nil {
 		s.Machine = e.inst.Machine()

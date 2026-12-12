@@ -101,8 +101,11 @@ func (a *netAttach) close() error {
 }
 
 func planAttach(id execenv.ID, allow []net.IPNet) netAttach {
+	return planSubnet(id, uint8(firstSubnet+guestCID(id)%subnetCount), allow)
+}
+
+func planSubnet(id execenv.ID, octet uint8, allow []net.IPNet) netAttach {
 	sum := guestCID(id)
-	octet := byte(sum%200 + 20)
 	return netAttach{
 		Dev:     fmt.Sprintf("e%08x", sum),
 		MAC:     fmt.Sprintf("06:00:ac:10:%02x:02", octet),
@@ -154,7 +157,7 @@ func staleGrantNAT(line string) ([]string, bool) {
 		return nil, false
 	}
 	octet, err := strconv.Atoi(m[1])
-	if err != nil || octet < 20 || octet > 219 {
+	if err != nil || octet < firstSubnet || octet >= firstSubnet+subnetCount {
 		return nil, false
 	}
 	args := strings.Fields(line)
