@@ -113,6 +113,9 @@ func (s *server) Spawn(ctx context.Context, req *connect.Request[guestv1.SpawnRe
 	if err := s.guard(); err != nil {
 		return nil, wire.Error(err)
 	}
+	if !s.processes.Load() {
+		return nil, wire.Error(execenv.ErrUnavailable)
+	}
 	if old != nil && !old.done() {
 		return nil, wire.Error(execenv.ErrConflict)
 	}
@@ -297,7 +300,7 @@ func (p *guestProc) startPiped() error {
 func (p *guestProc) pumpAll(outputs map[execenv.Stream]*os.File) {
 	p.mu.Lock()
 	for name := range outputs {
-		p.rings[name] = ring.New(guestHistory, 0)
+		p.rings[name] = ring.New(max(guestHistory, int(p.spec.HistoryBytes)), 0)
 		p.pumping++
 	}
 	p.mu.Unlock()
@@ -456,7 +459,7 @@ func (s *server) Output(ctx context.Context, req *connect.Request[guestv1.Output
 		names = append(names, name)
 	}
 	p.mu.Unlock()
-	if err := stream.Send(&guestv1.OutputResponse{Event: &guestv1.OutputResponse_Opened{Opened: &guestv1.Empty{}}}); err != nil {
+	if err := stream.Send(&guestv1.OutputResponse{First: wire.OffsetsTo(at), Event: &guestv1.OutputResponse_Opened{Opened: &guestv1.Empty{}}}); err != nil {
 		return err
 	}
 	stop := context.AfterFunc(ctx, func() {

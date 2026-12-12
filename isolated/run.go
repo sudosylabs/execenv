@@ -32,14 +32,16 @@ type guestProcess struct {
 	link <-chan struct{}
 }
 
-func (p guestProcess) Wait() (execenv.ExitStatus, time.Time) {
-	status, ended := p.Backend.Wait()
+func (p guestProcess) Wait() (execenv.ExitStatus, time.Time, error) {
+	status, ended, err := p.Backend.Wait()
 	select {
 	case <-p.link:
-		_ = p.env.endCause(nil)
+		if err != nil {
+			err = p.env.endCause(err)
+		}
 	default:
 	}
-	return status, ended
+	return status, ended, err
 }
 
 func (e *environment) Start(ctx context.Context, fence execenv.ProjectionFence, spec execenv.ProcessSpec) (execenv.ProcessInfo, error) {
@@ -107,4 +109,14 @@ func (e *environment) manager() *procs.Manager {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.procs
+}
+
+func (e *environment) ReleaseProcess(ctx context.Context, fence execenv.ProjectionFence, process execenv.ProcessInfo) error {
+	return e.control.Run(ctx, fence, func() error {
+		client, err := e.live("release_process")
+		if err != nil {
+			return err
+		}
+		return e.manager().Release(ctx, process, client.ReleaseProcess)
+	})
 }

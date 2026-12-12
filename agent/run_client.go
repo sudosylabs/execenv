@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"maps"
 	"time"
 
 	"connectrpc.com/connect"
@@ -43,7 +44,7 @@ func (c *Client) Start(ctx context.Context, spec execenv.ProcessSpec) (procs.Bac
 	if t := resp.Msg.GetStarted(); t != nil {
 		started = t.AsTime()
 	}
-	return c.open(spec.Tag, int(resp.Msg.GetPid()), spec.PTY != nil, started, nil)
+	return c.open(ctx, spec.Tag, int(resp.Msg.GetPid()), spec.PTY != nil, started, nil, true)
 }
 
 // GuestProcess is a process the guest holds, as a restarted host finds it.
@@ -76,17 +77,17 @@ func (c *Client) Processes(ctx context.Context) ([]GuestProcess, error) {
 // Adopt reads on from a process the guest holds, from the oldest output it
 // still has.
 func (c *Client) Adopt(gp GuestProcess) (procs.Backend, error) {
-	return c.open(gp.Spec.Tag, gp.Info.PID, gp.Spec.PTY != nil, gp.Info.Started, gp.First)
+	return c.AdoptContext(context.Background(), gp)
 }
 
-// open streams tag's output from the offsets in from.
-func (c *Client) open(tag string, pid int, pty bool, started time.Time, from map[execenv.Stream]uint64) (procs.Backend, error) {
+// AdoptContext bounds opening by ctx. The process outlives that context.
+func (c *Client) AdoptContext(ctx context.Context, gp GuestProcess) (procs.Backend, error) {
+	return c.open(ctx, gp.Spec.Tag, gp.Info.PID, gp.Spec.PTY != nil, gp.Info.Started, gp.First, false)
+}
+
+// open streams tag's output from the offsets negotiated with the guest.
+func (c *Client) open(ctx context.Context, tag string, pid int, pty bool, started time.Time, from map[execenv.Stream]uint64, spawned bool) (procs.Backend, error) {
 	b := &guestBackend{client: c, tag: tag, pid: pid, started: started, done: make(chan struct{}), writers: map[execenv.Stream]*io.PipeWriter{}, readers: map[execenv.Stream]io.Reader{}}
-	stream, err := c.agent.Output(c.ctx, connect.NewRequest(&guestv1.OutputRequest{Process: b.ref(), From: wire.OffsetsTo(from)}))
-	if err != nil {
-		return nil, c.failure("output", err)
-	}
-	b.stream = stream
 	names := []execenv.Stream{execenv.StreamStdout, execenv.StreamStderr}
 	if pty {
 		names = []execenv.Stream{execenv.StreamPTY}
@@ -95,7 +96,20 @@ func (c *Client) open(tag string, pid int, pty bool, started time.Time, from map
 		r, w := io.Pipe()
 		b.readers[name], b.writers[name] = r, w
 	}
-	go b.receive()
+	stream, first, err := b.openOutput(ctx, from)
+	if err != nil {
+		if !spawned {
+			return nil, err
+		}
+		// Spawn already committed. Keep ownership and the tag even if
+		// opening was canceled. Reconcile from byte zero on the link.
+		first = make(map[execenv.Stream]uint64, len(names))
+		for _, name := range names {
+			first[name] = 0
+		}
+	}
+	b.first = first
+	go b.receive(stream)
 	return b, nil
 }
 
@@ -104,53 +118,144 @@ type guestBackend struct {
 	client  *Client
 	tag     string
 	pid     int
-	stream  *connect.ServerStreamForClient[guestv1.OutputResponse]
+	first   map[execenv.Stream]uint64
 	readers map[execenv.Stream]io.Reader
 	writers map[execenv.Stream]*io.PipeWriter
 	done    chan struct{}
 	exit    execenv.ExitStatus
 	started time.Time
 	ended   time.Time
+	err     error
 }
 
 var _ procs.Backend = (*guestBackend)(nil)
 
-// receive moves output into the stream pipes, so the manager's pumps hold
-// the guest back through flow control. A link that ends first is a kill.
-func (b *guestBackend) receive() {
-	defer b.stream.Close()
-	exited := false
-	for b.stream.Receive() {
-		msg := b.stream.Msg()
+type outputStream struct {
+	*connect.ServerStreamForClient[guestv1.OutputResponse]
+	cancel context.CancelFunc
+}
+
+func (s *outputStream) close() {
+	s.cancel()
+	_ = s.Close()
+}
+
+// openOutput keeps cancellation connected through both headers and the
+// opening acknowledgement. Once established, the link owns the stream.
+func (b *guestBackend) openOutput(ctx context.Context, from map[execenv.Stream]uint64) (*outputStream, map[execenv.Stream]uint64, error) {
+	c := b.client
+	openCtx, finish := c.call(ctx)
+	defer finish()
+	streamCtx, cancel := context.WithCancel(c.ctx)
+	stop := context.AfterFunc(openCtx, cancel)
+	stream, err := c.agent.Output(streamCtx, connect.NewRequest(&guestv1.OutputRequest{Process: b.ref(), From: wire.OffsetsTo(from)}))
+	var first map[execenv.Stream]uint64
+	if err == nil {
+		if !stream.Receive() {
+			err = stream.Err()
+		} else if stream.Msg().GetOpened() != nil {
+			first = wire.OffsetsFrom(stream.Msg().GetFirst())
+		}
+	}
+	stop()
+	if openCtx.Err() != nil {
+		err = openCtx.Err()
+	} else if err != nil {
+		err = c.failure("output", err)
+	} else if len(first) != len(b.writers) {
+		err = execenv.ErrUnavailable
+	} else {
+		for name := range b.writers {
+			if at, ok := first[name]; !ok || at < from[name] {
+				err = execenv.ErrUnavailable
+				break
+			}
+		}
+	}
+	if err != nil {
+		cancel()
+		if stream != nil {
+			_ = stream.Close()
+		}
+		return nil, nil, err
+	}
+	return &outputStream{stream, cancel}, first, nil
+}
+
+// receive resumes an interrupted RPC on the same link, with the original
+// process identity and the exact offsets delivered to the host. A gap or a
+// second interruption is an error. Only a guest exit event confirms exit.
+func (b *guestBackend) receive(stream *outputStream) {
+	defer close(b.done)
+	closePipes := func() {
+		for _, w := range b.writers {
+			_ = w.Close()
+		}
+	}
+	defer closePipes()
+	stop := context.AfterFunc(b.client.ctx, closePipes)
+	defer stop()
+	next := maps.Clone(b.first)
+	if stream != nil && b.copyOutput(stream, next) == nil {
+		return
+	}
+	ctx, cancel := b.client.call(b.client.ctx)
+	defer cancel()
+	for {
+		reopened, first, err := b.openOutput(ctx, next)
+		if errors.Is(err, execenv.ErrBusy) && ctx.Err() == nil {
+			// The old handler can still be releasing the single reader.
+			select {
+			case <-time.After(25 * time.Millisecond):
+				continue
+			case <-ctx.Done():
+			}
+		}
+		switch {
+		case err != nil:
+			b.err = err
+		case !maps.Equal(next, first):
+			reopened.close()
+			b.err = execenv.ErrUnavailable
+		default:
+			b.err = b.copyOutput(reopened, next)
+		}
+		return
+	}
+}
+
+func (b *guestBackend) copyOutput(stream *outputStream, next map[execenv.Stream]uint64) error {
+	defer stream.close()
+	for stream.Receive() {
+		msg := stream.Msg()
 		if exit := msg.GetExit(); exit != nil {
-			b.exit, exited = wire.ExitFrom(exit), true
+			b.exit = wire.ExitFrom(exit)
 			if t := msg.GetEnded(); t != nil {
 				b.ended = t.AsTime()
 			}
-			break
+			return nil
 		}
 		data := msg.GetData()
-		if data == nil {
-			continue
-		}
-		w, ok := b.writers[execenv.Stream(data.GetStream())]
-		if !ok {
-			continue
+		name := execenv.Stream(data.GetStream())
+		w, ok := b.writers[name]
+		n := len(data.GetData())
+		if !ok || n == 0 || n > wire.ChunkSize || data.GetOffset() != next[name] || next[name]+uint64(n) < next[name] {
+			return execenv.ErrUnavailable
 		}
 		if _, err := w.Write(data.GetData()); err != nil {
-			break
+			return execenv.ErrUnavailable
 		}
+		next[name] += uint64(n)
 	}
-	if !exited {
-		b.exit = execenv.ExitStatus{Signal: 9}
+	if err := stream.Err(); err != nil {
+		return b.client.failure("output", err)
 	}
-	for _, w := range b.writers {
-		_ = w.Close()
-	}
-	close(b.done)
+	return execenv.ErrUnavailable
 }
 
 func (b *guestBackend) Streams() map[execenv.Stream]io.Reader { return b.readers }
+
+func (b *guestBackend) OutputBase() map[execenv.Stream]uint64 { return b.first }
 
 func (b *guestBackend) ref() *guestv1.ProcessRef {
 	return &guestv1.ProcessRef{Tag: b.tag, Pid: int32(b.pid), Started: timestamppb.New(b.started)}
@@ -231,9 +336,9 @@ func (b *guestBackend) Signal(s execenv.Signal) error {
 	return b.client.failure("signal", err)
 }
 
-func (b *guestBackend) Wait() (execenv.ExitStatus, time.Time) {
+func (b *guestBackend) Wait() (execenv.ExitStatus, time.Time, error) {
 	<-b.done
-	return b.exit, b.ended
+	return b.exit, b.ended, b.err
 }
 
 func (b *guestBackend) Started() time.Time { return b.started }

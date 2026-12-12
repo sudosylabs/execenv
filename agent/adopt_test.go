@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -143,7 +144,7 @@ func TestAdoptionAppliesTimeoutThatExpiredWhileDisconnected(t *testing.T) {
 }
 
 // A link cut during an attempt does not confirm process exit. Keep the
-// old backend's synthetic exit separate from the retained process state,
+// old backend's interruption separate from the retained process state,
 // as the isolated host does during suspension and restoration.
 type interruptedKill struct {
 	procs.Backend
@@ -152,7 +153,7 @@ type interruptedKill struct {
 	result     chan error
 }
 
-func (b interruptedKill) Wait() (execenv.ExitStatus, time.Time) {
+func (b interruptedKill) Wait() (execenv.ExitStatus, time.Time, error) {
 	<-b.wait
 	return b.Backend.Wait()
 }
@@ -280,5 +281,144 @@ func TestAdoptionRetainsProcessExitTime(t *testing.T) {
 	after, err := restored.Process(spec.Tag)
 	if err != nil || after.Running || !after.Ended.Equal(before.Ended) || !after.Started.Equal(before.Started) || after.Exit != before.Exit {
 		t.Fatalf("adopted Process = %+v, %v; before %+v", after, err, before)
+	}
+}
+
+// Advance the guest ring after inventory but before the stream is opened.
+// Stdout rolls past the listed base while stderr fits in retained history.
+func TestAdoptNegotiatesRolledOutput(t *testing.T) {
+	const prefix, suffix = 5 << 20, 64 << 10
+	home := t.TempDir()
+	a, err := agent.New(agent.Config{Home: home, Barrier: quiescent{}, Processes: newFakeProcesses()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	first, conn := link(t, a)
+	m := procs.New(first.Start)
+	spec := execenv.ProcessSpec{
+		Tag: "rolling", HistoryBytes: 4 << 20,
+		Argv: []string{"sh", "-c", "head -c 5242880 /dev/zero; while [ ! -f more ]; do sleep 0.02; done; printf err >&2; head -c 65536 /dev/zero"},
+	}
+	if _, err := m.Start(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		info, err := m.Process(spec.Tag)
+		if err != nil || ctx.Err() != nil {
+			t.Fatalf("initial output: %+v, %v, %v", info, err, ctx.Err())
+		}
+		if info.Output[execenv.StreamStdout] == prefix {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	_ = conn.Close()
+	m.Disconnect(execenv.ErrConnection)
+	second, conn := link(t, a)
+	defer conn.Close()
+	held, err := second.Processes(ctx)
+	if err != nil || len(held) != 1 || held[0].First[execenv.StreamStdout] != prefix-uint64(spec.HistoryBytes) {
+		t.Fatalf("inventory = %+v, %v", held, err)
+	}
+	gp := held[0]
+	if err := os.WriteFile(filepath.Join(home, "more"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		held, err = second.Processes(ctx)
+		if err != nil || len(held) != 1 {
+			t.Fatalf("inventory = %+v, %v", held, err)
+		}
+		if held[0].Info.Output[execenv.StreamStdout] == prefix+suffix && !held[0].Info.Running {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	backend, err := second.AdoptContext(ctx, gp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := procs.New(second.Start)
+	restored.Freeze()
+	if err := restored.AdoptContext(ctx, procs.Adopted{Spec: gp.Spec, Info: gp.Info, From: gp.First}, backend); err != nil {
+		t.Fatal(err)
+	}
+	restored.Thaw()
+	att, err := restored.Attach(spec.Tag, map[execenv.Stream]uint64{execenv.StreamStdout: prefix, execenv.StreamStderr: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer att.Close()
+	next := map[execenv.Stream]uint64{execenv.StreamStdout: prefix, execenv.StreamStderr: 0}
+	for {
+		out, err := att.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.Kind == execenv.OutputExit {
+			break
+		}
+		if out.Kind != execenv.OutputData || out.Offset != next[out.Stream] {
+			t.Fatalf("discontinuity on %s at %d, kind %d", out.Stream, out.Offset, out.Kind)
+		}
+		next[out.Stream] += uint64(len(out.Data))
+	}
+	if next[execenv.StreamStdout] != prefix+suffix || next[execenv.StreamStderr] != 3 {
+		t.Fatalf("restored ends = %v", next)
+	}
+	early, err := restored.Attach(spec.Tag, map[execenv.Stream]uint64{execenv.StreamStdout: 0, execenv.StreamStderr: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer early.Close()
+	out, err := early.Next(ctx)
+	if err != nil || out.Kind != execenv.OutputTruncated || out.To != prefix+suffix-uint64(spec.HistoryBytes) {
+		t.Fatalf("truncation = %v to %d, %v", out.Kind, out.To, err)
+	}
+	if err := att.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := early.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.Release(ctx, gp.Info, second.ReleaseProcess); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := second.Processes(ctx); err != nil || len(held) != 0 {
+		t.Fatalf("guest inventory after release: %v, %v", held, err)
+	}
+}
+
+func TestRecorderFailureDrainsRetainedPrefixAndRefusesStarts(t *testing.T) {
+	source := newFakeProcesses()
+	a, err := agent.New(agent.Config{Home: t.TempDir(), Barrier: quiescent{}, Processes: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(a.Close)
+	c, conn := link(t, a)
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	source.events <- execenv.ProcessEvent{Kind: execenv.ProcessStarted, PID: 10, ParentPID: 1, Argv: []string{"test"}, At: time.Now()}
+	_ = source.Close()
+	for c.Verify(ctx) == nil {
+		time.Sleep(time.Millisecond)
+	}
+	page, err := c.ObserveProcesses(ctx, 0, 10)
+	if err != nil || len(page.Events) != 1 {
+		t.Fatalf("retained prefix: %+v, %v", page, err)
+	}
+	if err := c.AcknowledgeProcesses(ctx, page.Next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ObserveProcesses(ctx, page.Next, 10); !errors.Is(err, execenv.ErrUnavailable) {
+		t.Fatalf("after prefix = %v", err)
+	}
+	if _, err := c.Start(ctx, execenv.ProcessSpec{Tag: "late", Argv: []string{"true"}}); !errors.Is(err, execenv.ErrUnavailable) {
+		t.Fatalf("start after recorder failure = %v", err)
 	}
 }

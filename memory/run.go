@@ -67,3 +67,9 @@ func (e *environment) Resize(ctx context.Context, fence execenv.ProjectionFence,
 func (e *environment) SignalProcess(ctx context.Context, fence execenv.ProjectionFence, tag string, s execenv.Signal) error {
 	return e.control.Run(ctx, fence, func() error { return e.procs.Signal(tag, s) })
 }
+
+func (e *environment) ReleaseProcess(ctx context.Context, fence execenv.ProjectionFence, process execenv.ProcessInfo) error {
+	return e.control.Run(ctx, fence, func() error {
+		return e.procs.Release(ctx, process, nil)
+	})
+}

@@ -28,6 +28,8 @@ func newPipeProc() *pipeProc {
 	return &pipeProc{out: r, w: w, done: make(chan struct{})}
 }
 
+func (p *pipeProc) OutputBase() map[execenv.Stream]uint64 { return nil }
+
 func (p *pipeProc) Streams() map[execenv.Stream]io.Reader {
 	return map[execenv.Stream]io.Reader{execenv.StreamPTY: p.out}
 }
@@ -45,9 +47,9 @@ func (p *pipeProc) WriteInput(_ context.Context, offset uint64, b []byte) (exece
 func (p *pipeProc) CloseInput() error                            { return nil }
 func (p *pipeProc) Resize(context.Context, execenv.Window) error { return nil }
 func (p *pipeProc) Signal(execenv.Signal) error                  { p.exit(); return nil }
-func (p *pipeProc) Wait() (execenv.ExitStatus, time.Time) {
+func (p *pipeProc) Wait() (execenv.ExitStatus, time.Time, error) {
 	<-p.done
-	return execenv.ExitStatus{Signal: 9}, time.Time{}
+	return execenv.ExitStatus{Signal: 9}, time.Time{}, nil
 }
 func (p *pipeProc) Started() time.Time { return time.Time{} }
 func (p *pipeProc) PID() int           { return 1 }
@@ -170,5 +172,39 @@ func TestEndFailsReadersWithTheCause(t *testing.T) {
 	}
 	if _, err := m.Process("p"); err != execenv.ErrLost {
 		t.Fatalf("Process after End = %v, want ErrLost", err)
+	}
+}
+
+func TestScreenWaitsForHistory(t *testing.T) {
+	m, p := start(t, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := m.Screen(ctx, "p"); err != context.DeadlineExceeded {
+		t.Fatalf("screen ahead of history = %v", err)
+	}
+	if _, err := p.w.Write([]byte("ab")); err != nil {
+		t.Fatal(err)
+	}
+	waitOutput(t, m, 2)
+	p.exit()
+	screen, err := m.Screen(t.Context(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := m.Attach("p", map[execenv.Stream]uint64{execenv.StreamPTY: screen.Offset})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if ev, err := a.Next(t.Context()); err != nil || ev.Offset != 1 || string(ev.Data) != "b" {
+		t.Fatalf("screen continuation: %+v, %v", ev, err)
+	}
+}
+
+func TestScreenFailsWhenOutputEndsBeforeSnapshot(t *testing.T) {
+	m, p := start(t, 0)
+	p.exit()
+	if _, err := m.Screen(t.Context(), "p"); err != execenv.ErrUnavailable {
+		t.Fatalf("screen after short output: %v", err)
 	}
 }

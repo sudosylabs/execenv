@@ -23,6 +23,9 @@ type Backend interface {
 	// Streams are the process's outputs: StreamPTY, or StreamStdout and
 	// StreamStderr. Each ends with io.EOF once the process closes it.
 	Streams() map[execenv.Stream]io.Reader
+	// OutputBase is the first offset negotiated when opening each stream.
+	// Nil means no negotiation was needed.
+	OutputBase() map[execenv.Stream]uint64
 	// WriteInput reports newly accepted input, or an empty range at the known position.
 	WriteInput(ctx context.Context, offset uint64, data []byte) (execenv.InputWrite, error)
 	CloseInput() error
@@ -32,7 +35,7 @@ type Backend interface {
 	Screen(ctx context.Context) (execenv.Screen, error)
 	// Wait blocks until the process has exited and reports the exit time
 	// when the backend recorded it.
-	Wait() (execenv.ExitStatus, time.Time)
+	Wait() (execenv.ExitStatus, time.Time, error)
 	// Started reports the backend start time when known.
 	Started() time.Time
 	PID() int
@@ -85,6 +88,9 @@ type proc struct {
 	inputMu     sync.Mutex
 	exited      bool
 	exit        execenv.ExitStatus
+	streamErr   error
+	streamDone  bool
+	releasing   bool
 	streaming   int
 	attached    int
 	deadlines   Deadlines
@@ -121,6 +127,10 @@ func (m *Manager) Start(ctx context.Context, spec execenv.ProcessSpec) (execenv.
 		return execenv.ProcessInfo{}, err
 	}
 	old := m.procs[spec.Tag]
+	if old != nil && old.releasing {
+		m.mu.Unlock()
+		return execenv.ProcessInfo{}, execenv.ErrBusy
+	}
 	if old != nil && !old.exited {
 		m.mu.Unlock()
 		return execenv.ProcessInfo{}, execenv.ErrConflict
@@ -183,6 +193,11 @@ const adoptCatchUp = 5 * time.Second
 // a restart. Its history starts at From; readers asking for older output
 // are told it was truncated.
 func (m *Manager) Adopt(a Adopted, backend Backend) error {
+	return m.AdoptContext(context.Background(), a, backend)
+}
+
+// AdoptContext bounds replay by the adoption context and the catch-up timeout.
+func (m *Manager) AdoptContext(ctx context.Context, a Adopted, backend Backend) error {
 	spec := a.Spec
 	if spec.HistoryBytes == 0 {
 		spec.HistoryBytes = execenv.DefaultHistoryBytes
@@ -212,23 +227,47 @@ func (m *Manager) Adopt(a Adopted, backend Backend) error {
 	defer m.mu.Unlock()
 	// Readers resume at offsets they had before the restart, so Adopt
 	// returns once the history reaches where the process stood.
-	expired := false
-	timer := time.AfterFunc(adoptCatchUp, func() {
+	ctx, cancel := context.WithTimeout(ctx, adoptCatchUp)
+	defer cancel()
+	return p.awaitLocked(ctx, a.Info.Output)
+}
+
+// awaitLocked waits until a snapshot taken at the source is readable in
+// the local rings. An interrupted stream cannot satisfy an offset promise.
+func (p *proc) awaitLocked(ctx context.Context, until map[execenv.Stream]uint64) error {
+	m := p.m
+	stop := context.AfterFunc(ctx, func() {
 		m.mu.Lock()
-		expired = true
 		p.cond.Broadcast()
 		m.mu.Unlock()
 	})
-	defer timer.Stop()
-	for !expired && p.streaming > 0 && !p.caughtUp(a.Info.Output) {
+	defer stop()
+	for {
+		if m.ended != nil {
+			return m.ended
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if m.procs[p.spec.Tag] != p {
+			return execenv.ErrConflict
+		}
+		if p.streamErr != nil {
+			return p.streamErr
+		}
+		if p.caughtUp(until) {
+			return nil
+		}
+		if p.streaming == 0 {
+			return execenv.ErrUnavailable
+		}
 		p.cond.Wait()
 	}
-	return nil
 }
 
 func (p *proc) caughtUp(until map[execenv.Stream]uint64) bool {
-	for name, r := range p.rings {
-		if r.Total() < until[name] {
+	for name, offset := range until {
+		if r := p.rings[name]; r == nil || r.Total() < offset {
 			return false
 		}
 	}
@@ -244,6 +283,10 @@ func (p *proc) runLocked(backend Backend, started time.Time, from map[execenv.St
 		p.started = actual
 	}
 	p.rings = make(map[execenv.Stream]*ring.Ring)
+	if base := backend.OutputBase(); base != nil {
+		// The backing ring may have rolled since the list operation.
+		from = base
+	}
 	streams := backend.Streams()
 	for name := range streams {
 		p.rings[name] = ring.New(int(p.spec.HistoryBytes), from[name])
@@ -290,12 +333,18 @@ func (p *proc) pump(name execenv.Stream, r io.Reader) {
 }
 
 func (p *proc) wait() {
-	status, ended := p.backend.Wait()
+	status, ended, err := p.backend.Wait()
 	if ended.IsZero() {
 		ended = p.m.now()
 	}
 	p.m.mu.Lock()
 	defer p.m.mu.Unlock()
+	p.streamDone = true
+	if err != nil {
+		p.streamErr = err
+		p.cond.Broadcast()
+		return
+	}
 	if !p.exited {
 		p.exited, p.exit, p.ended = true, status, ended
 	}
@@ -334,7 +383,7 @@ func (m *Manager) Process(tag string) (execenv.ProcessInfo, error) {
 	if err != nil {
 		return execenv.ProcessInfo{}, err
 	}
-	return p.infoLocked(), nil
+	return p.infoLocked(), p.streamErr
 }
 
 // List describes every process, running or exited.
@@ -453,7 +502,16 @@ func (m *Manager) Screen(ctx context.Context, tag string) (execenv.Screen, error
 	if p.spec.PTY == nil {
 		return execenv.Screen{}, execenv.ErrInvalid
 	}
-	return p.backend.Screen(ctx)
+	screen, err := p.backend.Screen(ctx)
+	if err != nil {
+		return execenv.Screen{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := p.awaitLocked(ctx, map[execenv.Stream]uint64{execenv.StreamPTY: screen.Offset}); err != nil {
+		return execenv.Screen{}, err
+	}
+	return screen, nil
 }
 
 func (m *Manager) Signal(tag string, s execenv.Signal) error {
@@ -578,6 +636,9 @@ func (m *Manager) Attach(tag string, from map[execenv.Stream]uint64) (execenv.At
 	if err != nil {
 		return nil, err
 	}
+	if p.releasing {
+		return nil, execenv.ErrBusy
+	}
 	a := &attachment{p: p, offsets: make(map[execenv.Stream]uint64), names: make([]execenv.Stream, 0, len(p.rings))}
 	for name, r := range p.rings {
 		at, ok := from[name]
@@ -653,7 +714,10 @@ func (a *attachment) Next(ctx context.Context) (execenv.Output, error) {
 				return execenv.Output{Kind: execenv.OutputData, Stream: name, Offset: at, Data: data}, nil
 			}
 		}
-		if a.p.exited && a.p.streaming == 0 {
+		if a.p.streamErr != nil && a.p.streaming == 0 {
+			return execenv.Output{}, a.p.streamErr
+		}
+		if a.p.streamDone && a.p.exited && a.p.streaming == 0 {
 			a.done = true
 			return execenv.Output{Kind: execenv.OutputExit, Exit: a.p.exit}, nil
 		}
