@@ -104,3 +104,60 @@ func TestKernelProcessesRecordAChild(t *testing.T) {
 		t.Fatalf("exited: %+v", exited)
 	}
 }
+
+// A leader that calls pthread_exit leaves the process alive until its last
+// worker finishes. Exercise the real connector when this machine has it.
+func TestKernelTracksExitOfLastThread(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("the process events connector needs root")
+	}
+	group, err := procfs{}.cgroup(os.Getpid())
+	if err != nil {
+		t.Skipf("no unified hierarchy: %v", err)
+	}
+	cc, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("C compiler unavailable")
+	}
+	exe := t.TempDir() + "/thread-exit"
+	if out, err := exec.Command(cc, "-pthread", "testdata/thread_exit.c", "-o", exe).CombinedOutput(); err != nil {
+		t.Fatalf("building thread fixture: %v: %s", err, out)
+	}
+	reader, err := openConnector()
+	if err != nil {
+		t.Skipf("kernel lacks process events: %v", err)
+	}
+	defer reader.close()
+	timer := time.AfterFunc(5*time.Second, func() { _ = reader.close() })
+	defer timer.Stop()
+	cmd := exec.Command(exe)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Wait()
+	pid := cmd.Process.Pid
+	tr := newTracker(procfs{}, group, -1)
+	var leaderExited bool
+	for {
+		e, err := reader.next()
+		if err != nil {
+			t.Fatalf("waiting for worker exit: %v", err)
+		}
+		if e.TGID != pid {
+			continue
+		}
+		out, emitted := tr.handle(e)
+		if e.Kind == kernelExit && e.PID == pid {
+			leaderExited = true
+			if emitted {
+				t.Fatal("leader exit was reported before worker finished")
+			}
+		}
+		if emitted && out.Kind == execenv.ProcessExited {
+			if !leaderExited || out.PID != pid || out.ExitCode == nil || *out.ExitCode != 0 {
+				t.Fatalf("last worker exit = %+v, leader exited = %v", out, leaderExited)
+			}
+			return
+		}
+	}
+}

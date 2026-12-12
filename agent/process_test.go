@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sudosylabs/execenv"
 )
@@ -333,5 +334,41 @@ func TestEndedWriterTagSurvivesPIDReuse(t *testing.T) {
 	tracker.end(pid)
 	if got := tracker.tagOf(pid); got != "recent" {
 		t.Fatalf("most recently ended writer tag: got %q, want recent", got)
+	}
+}
+
+func TestTrackerWaitsForLastThread(t *testing.T) {
+	for _, order := range [][]int{{30, 31, 32}, {31, 32, 30}, {31, 30, 32}} {
+		tr := newTestTracker(fakeProc{30: {cgroup: testGroup, parent: 1, cmdline: "threaded\x00"}})
+		tr.handle(execOf(30))
+		tr.member[30].tag = "owner"
+		for _, tid := range []int{31, 32} {
+			tr.handle(kernelEvent{Kind: kernelFork, PID: tid, TGID: 30, Parent: 30})
+		}
+		for i, tid := range order {
+			event := kernelEvent{Kind: kernelExit, PID: tid, TGID: 30, At: time.Unix(int64(i), 0)}
+			if tid == 30 {
+				event.Status = 3 << 8
+			}
+			got, ok := tr.handle(event)
+			if i < len(order)-1 {
+				if ok || tr.member[30] == nil || tr.tagOf(30) != "owner" {
+					t.Fatalf("premature group exit after %v", order[:i+1])
+				}
+			} else if !ok || got.PID != 30 || got.ExitCode == nil || *got.ExitCode != 3 || !got.At.Equal(event.At) || tr.member[30] != nil {
+				t.Fatalf("group exit after %v = %+v, %v", order, got, ok)
+			}
+		}
+	}
+}
+
+func TestTrackerExecDropsOldThreadMembership(t *testing.T) {
+	tr := newTestTracker(fakeProc{30: {cgroup: testGroup, parent: 1, cmdline: "program\x00"}})
+	tr.handle(execOf(30))
+	tr.handle(kernelEvent{Kind: kernelFork, PID: 31, TGID: 30, Parent: 30})
+	tr.handle(exitOf(30, 0))
+	tr.handle(execOf(30))
+	if _, ok := tr.handle(exitOf(30, 0)); !ok {
+		t.Fatal("worker exec inherited stale thread membership")
 	}
 }

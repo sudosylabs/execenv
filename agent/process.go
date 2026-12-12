@@ -174,6 +174,11 @@ type member struct {
 	// helper's workload bootstrap, which replaces itself with the shell.
 	launch  bool
 	started bool
+	// The kernel reports task exits. A leader may finish while another
+	// thread in its group still runs or creates children.
+	threads      map[int]struct{}
+	leaderExited bool
+	leaderStatus uint32
 }
 
 func newTracker(proc procInfo, group string, agent int, roots ...string) *tracker {
@@ -271,10 +276,19 @@ func (t *tracker) handle(event kernelEvent) (execenv.ProcessEvent, bool) {
 	defer t.mu.Unlock()
 	switch event.Kind {
 	case kernelLost:
+		// After loss we cannot account for forks and exits in the gap.
+		// Discard uncertain membership instead of attributing reused PIDs
+		// to an older workload or waiting forever on missing exits.
+		clear(t.member)
 		return execenv.ProcessEvent{Kind: execenv.ProcessDropped, Dropped: 1, At: event.At}, true
 	case kernelFork:
-		// A new thread is not a new process.
 		if event.PID != event.TGID {
+			if m := t.member[event.TGID]; m != nil {
+				if m.threads == nil {
+					m.threads = make(map[int]struct{})
+				}
+				m.threads[event.PID] = struct{}{}
+			}
 			return execenv.ProcessEvent{}, false
 		}
 		delete(t.member, event.TGID)
@@ -294,6 +308,8 @@ func (t *tracker) handle(event kernelEvent) (execenv.ProcessEvent, bool) {
 		if m == nil {
 			return execenv.ProcessEvent{}, false
 		}
+		// Exec leaves a single thread, even when a worker execs.
+		m.threads, m.leaderExited = nil, false
 		if m.launch {
 			m.launch = false
 			return execenv.ProcessEvent{}, false
@@ -301,16 +317,23 @@ func (t *tracker) handle(event kernelEvent) (execenv.ProcessEvent, bool) {
 		m.started = true
 		return t.started(event.TGID, m.parent, event.At), true
 	case kernelExit:
-		// Only the thread group's end ends the process.
-		if event.PID != event.TGID {
-			return execenv.ProcessEvent{}, false
-		}
 		m := t.member[event.TGID]
-		t.end(event.TGID)
-		if m == nil || !m.started {
+		if m == nil {
 			return execenv.ProcessEvent{}, false
 		}
-		return processes.Exited(event.TGID, event.Status, event.At), true
+		if event.PID == event.TGID {
+			m.leaderExited, m.leaderStatus = true, event.Status
+		} else {
+			delete(m.threads, event.PID)
+		}
+		if !m.leaderExited || len(m.threads) != 0 {
+			return execenv.ProcessEvent{}, false
+		}
+		t.end(event.TGID)
+		if !m.started {
+			return execenv.ProcessEvent{}, false
+		}
+		return processes.Exited(event.TGID, m.leaderStatus, event.At), true
 	}
 	return execenv.ProcessEvent{}, false
 }
