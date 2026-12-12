@@ -110,6 +110,14 @@ func imageInUse(reply daemon.OperatorReply, id string) bool {
 // daemon keeps refusing new grants until Undrain or a restart.
 func Drain(opts Options, timeout time.Duration, stdout io.Writer) error {
 	opts = opts.resolved()
+	lock, err := opts.lockConfig()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := opts.requireIdle(); err != nil {
+		return err
+	}
 	if stdout == nil {
 		stdout = io.Discard
 	}
@@ -124,8 +132,11 @@ func Drain(opts Options, timeout time.Duration, stdout io.Writer) error {
 			fmt.Fprintf(stdout, "state=%s grants=%d\n", reply.State, reply.Grants)
 			last = reply.Grants
 		}
-		if reply.Grants == 0 {
+		if reply.State == daemon.DrainDrained && reply.Grants == 0 {
 			return nil
+		}
+		if reply.State != daemon.DrainDraining || reply.Grants <= 0 {
+			return wrap("drain", errors.New("daemon is no longer draining"))
 		}
 		if timeout == 0 {
 			return nil
@@ -143,6 +154,14 @@ func Drain(opts Options, timeout time.Duration, stdout io.Writer) error {
 // Undrain tells the local daemon to occupy new grants again.
 func Undrain(opts Options, stdout io.Writer) error {
 	opts = opts.resolved()
+	lock, err := opts.lockConfig()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := opts.requireIdle(); err != nil {
+		return err
+	}
 	reply, err := opts.operate(daemon.OperatorUndrain)
 	if err != nil {
 		return wrap("undrain", err)

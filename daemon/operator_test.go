@@ -237,3 +237,37 @@ func TestLoadRejectsRelativeOperatorSocket(t *testing.T) {
 		t.Fatalf("Load() error = %v, want ErrInvalid", err)
 	}
 }
+
+func TestMaintenanceOwnerCannotBeSupersededByOrdinaryUndrain(t *testing.T) {
+	t.Parallel()
+	host, err := memory.New(memory.Config{Images: []execenv.Image{"default"}, Capacity: execenv.DefaultGrant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := shortSocket(t)
+	ln, err := listenOperator(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() { _ = ServeOperator(ctx, ln, host) }()
+	if r, err := HoldAdmission(ctx, path, "first"); err != nil || r.State != DrainDrained {
+		t.Fatalf("hold: %+v %v", r, err)
+	}
+	if _, err := Operate(ctx, path, OperatorUndrain); err == nil {
+		t.Fatal("unowned undrain accepted")
+	}
+	if _, err := ReleaseAdmission(ctx, path, "stale", true); err == nil {
+		t.Fatal("stale release accepted")
+	}
+	if _, err := HoldAdmission(ctx, path, "second"); err == nil {
+		t.Fatal("overlapping owner accepted")
+	}
+	if _, err := host.Ensure(ctx, execenv.Spec{ID: "new", Image: "default"}); !errors.Is(err, execenv.ErrDraining) {
+		t.Fatalf("admission during maintenance: %v", err)
+	}
+	if r, err := ReleaseAdmission(ctx, path, "first", true); err != nil || r.State != DrainServing {
+		t.Fatalf("release: %+v %v", r, err)
+	}
+}

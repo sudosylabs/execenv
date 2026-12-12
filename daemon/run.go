@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"sync"
 
 	"github.com/sudosylabs/execenv"
+	"github.com/sudosylabs/execenv/internal/hostplatform"
 	"github.com/sudosylabs/execenv/isolated"
 	"github.com/sudosylabs/execenv/memory"
 	"github.com/sudosylabs/execenv/remote"
@@ -50,8 +52,6 @@ func serveListener(ctx context.Context, ln net.Listener, inner execenv.Host, cfg
 			return err
 		}
 	}
-	// Log after bind so a failed listen cannot look like a running host.
-	logger.Info("execenv listening", "detail", cfg.redacted())
 	server := remote.ServerConfig{
 		Security: cfg.security(),
 		Token:    []byte(cfg.Token),
@@ -83,10 +83,25 @@ func serveListener(ctx context.Context, ln net.Listener, inner execenv.Host, cfg
 		}
 		server.TLS = tlsConfig
 	}
+	ready := &readyListener{Listener: ln, ready: make(chan struct{}), onReady: func() { logger.Info("execenv listening", "detail", cfg.redacted()) }}
 	if cfg.OperatorSocket != "" {
-		if _, ok := inner.(drainable); !ok {
+		d, err := newDrain(inner)
+		if err != nil {
 			_ = ln.Close()
-			return execenv.Error("operator", execenv.ErrInvalid)
+			return err
+		}
+		d.generation = cfg.generation
+		if m := cfg.maintenance; m.Owner != "" {
+			d.activation = m.Acknowledgement()
+			if m.Phase == hostplatform.Confirmed {
+				d.lastOwner = m.Owner
+				d.draining = !m.Reopen
+				d.adapter.SetDraining(d.draining)
+			} else {
+				d.owner = m.Owner
+				d.draining = true
+				d.adapter.SetDraining(true)
+			}
 		}
 		operator, err := listenOperator(cfg.OperatorSocket)
 		if err != nil {
@@ -96,19 +111,43 @@ func serveListener(ctx context.Context, ln net.Listener, inner execenv.Host, cfg
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		go func() {
-			if err := ServeOperator(ctx, operator, inner); err != nil {
+			select {
+			case <-ctx.Done():
+				_ = operator.Close()
+				return
+			case <-ready.ready:
+			}
+			if err := d.serve(ctx, operator); err != nil {
 				logger.Error("operator socket stopped", "err", err)
 			}
 		}()
 		defer func() { _ = os.Remove(cfg.OperatorSocket) }()
-		return remote.Serve(ctx, ln, inner, server)
+		return remote.Serve(ctx, ready, inner, server)
 	}
-	return remote.Serve(ctx, ln, inner, server)
+	return remote.Serve(ctx, ready, inner, server)
+}
+
+// Initialization is complete only after the remote server has accepted
+// its configuration and entered the listener loop.
+type readyListener struct {
+	net.Listener
+	once    sync.Once
+	ready   chan struct{}
+	onReady func()
+}
+
+func (ln *readyListener) Accept() (net.Conn, error) {
+	ln.once.Do(func() { ln.onReady(); close(ln.ready) })
+	return ln.Listener.Accept()
 }
 
 // Main is the command entry: load path, then Run until ctx ends.
 func Main(ctx context.Context, configPath string) error {
 	cfg, err := Load(configPath)
+	if err != nil {
+		return err
+	}
+	cfg.maintenance, err = hostplatform.ReadMaintenance(configPath)
 	if err != nil {
 		return err
 	}

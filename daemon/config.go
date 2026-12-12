@@ -14,6 +14,7 @@ import (
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/internal/capacity"
+	"github.com/sudosylabs/execenv/internal/hostplatform"
 	"github.com/sudosylabs/execenv/isolated"
 	"github.com/sudosylabs/execenv/remote"
 )
@@ -42,6 +43,9 @@ func (r Resources) contract() execenv.Resources {
 // Config is the operator document that turns a machine into a host.
 // Token, file bodies, and PTY octets must never be logged.
 type Config struct {
+	// Loaded by Main from local deployment state, never from host JSON.
+	maintenance hostplatform.Maintenance
+	generation  string
 	Listen      string `json:"listen"`
 	Token       string `json:"token"`
 	Security    string `json:"security"`
@@ -183,6 +187,9 @@ func Save(path string, cfg Config) error {
 		return execenv.Error("config", err)
 	}
 	if err := os.Rename(file.Name(), path); err != nil {
+		return execenv.Error("config", err)
+	}
+	if err := hostplatform.SyncDir(filepath.Dir(path)); err != nil {
 		return execenv.Error("config", err)
 	}
 	return nil

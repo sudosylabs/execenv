@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sudosylabs/execenv/daemon"
 	"github.com/sudosylabs/execenv/internal/hostplatform"
@@ -70,6 +71,7 @@ type Options struct {
 	UnitActive   func() bool
 	checkDevice  func(string) error
 	checkCgroups func() error
+	readyTimeout time.Duration
 }
 
 // Defaults returns the system-wide install layout.
@@ -133,7 +135,7 @@ func (o Options) execenvPath() string {
 // Bootstrap turns an empty isolation host into a configured execenv daemon.
 // It does not occupy grants and does not fetch catalog disks. A host with a
 // missing isolation device fails closed; there is no weaker fallback.
-func Bootstrap(opts Options, stdout io.Writer) error {
+func Bootstrap(opts Options, stdout io.Writer) (result error) {
 	requestedState := opts.State
 	existing, err := loadHost(filepath.Join(cmp.Or(opts.Sysconf, defaultSysconf), hostConfigName))
 	first := errors.Is(err, os.ErrNotExist)
@@ -180,6 +182,9 @@ func Bootstrap(opts Options, stdout io.Writer) error {
 		return wrap("bootstrap", fmt.Errorf("lock host configuration: %w", err))
 	}
 	defer lock.Close()
+	if err := opts.requireIdle(); err != nil {
+		return err
+	}
 	// The preflight must not write even a lock file on an unsuitable host.
 	// Recheck the snapshot once only this manager can publish changes.
 	current, err := loadHost(opts.configPath())
@@ -215,19 +220,32 @@ func Bootstrap(opts Options, stdout io.Writer) error {
 	if active && opts.NoStart {
 		return fmt.Errorf("runtime replacement requires restarting the drained daemon; omit --no-start")
 	}
-	if changed {
-		safe := opts
-		safe.Force = false
-		drained, err := safe.checkUpgrade(true)
-		if drained {
-			defer func() { _, _ = opts.operate(daemon.OperatorUndrain) }()
-		}
+	_, systemdErr := exec.LookPath("systemctl")
+	starting := !opts.NoStart && systemdErr == nil && !opts.unitActive()
+	var m *maintenance
+	if changed || starting {
+		m, _, err = opts.hold()
 		if err != nil {
-			return wrap("bootstrap runtime", err)
+			return err
+		}
+		defer m.abort(&result)
+		if changed {
+			safe := opts
+			safe.Force = false
+			if _, err := safe.checkUpgrade(false); err != nil {
+				return wrap("bootstrap runtime", err)
+			}
 		}
 	}
 	if err := installExecenv(opts); err != nil {
 		return err
+	}
+	if m != nil {
+		m.Phase = hostplatform.Publishing
+		m.Restart = m.Restart || starting
+		if err := m.Save(opts.configPath()); err != nil {
+			return err
+		}
 	}
 	if err := writeHostConfig(opts, mkfs, pair, existing, first); err != nil {
 		return err
@@ -244,14 +262,17 @@ func Bootstrap(opts Options, stdout io.Writer) error {
 	if err := startUnit(opts); err != nil {
 		return rollbackActivation(err)
 	}
-	if active && !opts.NoStart {
-		reload := opts.Reload
-		if reload == nil {
-			reload = restartUnit
+	if m != nil {
+		if active {
+			err = m.restart()
+		} else if starting {
+			err = m.waitReady()
 		}
-		if err := reload(); err != nil {
-			// A repeated bootstrap must retry activation after a restart failure.
+		if err != nil {
 			return rollbackActivation(err)
+		}
+		if err := m.finish(); err != nil {
+			return err
 		}
 	}
 	if stdout != nil {

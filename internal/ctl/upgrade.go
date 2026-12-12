@@ -29,6 +29,12 @@ func Upgrade(opts Options, stdout io.Writer) error {
 		return wrap("upgrade", fmt.Errorf("lock host configuration: %w", err))
 	}
 	defer lock.Close()
+	if recovered, err := opts.recoverMaintenance(); err != nil || recovered {
+		if err == nil && stdout != nil {
+			fmt.Fprintln(stdout, "upgraded=recovered")
+		}
+		return wrap("upgrade", err)
+	}
 	if _, err := opts.checkUpgrade(false); err != nil {
 		return wrap("upgrade", err)
 	}
