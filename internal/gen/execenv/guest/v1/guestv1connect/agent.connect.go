@@ -53,6 +53,9 @@ const (
 	// AgentServiceSignalProcessProcedure is the fully-qualified name of the AgentService's
 	// SignalProcess RPC.
 	AgentServiceSignalProcessProcedure = "/execenv.guest.v1.AgentService/SignalProcess"
+	// AgentServiceReleaseProcessProcedure is the fully-qualified name of the AgentService's
+	// ReleaseProcess RPC.
+	AgentServiceReleaseProcessProcedure = "/execenv.guest.v1.AgentService/ReleaseProcess"
 	// AgentServiceProcessScreenProcedure is the fully-qualified name of the AgentService's
 	// ProcessScreen RPC.
 	AgentServiceProcessScreenProcedure = "/execenv.guest.v1.AgentService/ProcessScreen"
@@ -61,6 +64,8 @@ const (
 	// AgentServiceListeningPortsProcedure is the fully-qualified name of the AgentService's
 	// ListeningPorts RPC.
 	AgentServiceListeningPortsProcedure = "/execenv.guest.v1.AgentService/ListeningPorts"
+	// AgentServiceAdvanceProcedure is the fully-qualified name of the AgentService's Advance RPC.
+	AgentServiceAdvanceProcedure = "/execenv.guest.v1.AgentService/Advance"
 	// AgentServiceFreezeProcedure is the fully-qualified name of the AgentService's Freeze RPC.
 	AgentServiceFreezeProcedure = "/execenv.guest.v1.AgentService/Freeze"
 	// AgentServiceThawProcedure is the fully-qualified name of the AgentService's Thaw RPC.
@@ -122,26 +127,29 @@ type AgentServiceClient interface {
 	Hello(context.Context, *connect.Request[v1.HelloRequest]) (*connect.Response[v1.HelloResponse], error)
 	// Processes, by tag. The guest runs them inside the contained workload
 	// and keeps the newest output of each stream by absolute offset; the host
-	// keeps the longer history, grace and timeout.
+	// manages the attachment history, grace and timeout.
 	Spawn(context.Context, *connect.Request[v1.SpawnRequest]) (*connect.Response[v1.SpawnResponse], error)
 	// ListProcesses describes every process the guest holds, so a restarted
 	// host can adopt them.
 	ListProcesses(context.Context, *connect.Request[v1.ListProcessesRequest]) (*connect.Response[v1.ListProcessesResponse], error)
 	// Output streams the process's output from the given offsets, each chunk
-	// with its stream and offset, then its exit. It opens with an empty event
-	// as soon as the guest has the process.
+	// with its stream and offset, then its exit. The opening event supplies
+	// absolute offsets acquired together under the output lock.
 	Output(context.Context, *connect.Request[v1.OutputRequest]) (*connect.ServerStreamForClient[v1.OutputResponse], error)
 	// Feed acknowledges the input offset after the process takes the bytes.
 	Feed(context.Context, *connect.Request[v1.FeedRequest]) (*connect.Response[v1.FeedResponse], error)
 	CloseFeed(context.Context, *connect.Request[v1.ProcessRef]) (*connect.Response[v1.Empty], error)
 	ResizeProcess(context.Context, *connect.Request[v1.ResizeRequest]) (*connect.Response[v1.Empty], error)
 	SignalProcess(context.Context, *connect.Request[v1.SignalRequest]) (*connect.Response[v1.Empty], error)
+	ReleaseProcess(context.Context, *connect.Request[v1.ProcessRef]) (*connect.Response[v1.Empty], error)
 	// ProcessScreen is a terminal process's screen, from the helper's own
 	// headless terminal fed every byte the process wrote.
 	ProcessScreen(context.Context, *connect.Request[v1.ProcessScreenRequest]) (*connect.Response[v11.Screen], error)
 	DialPort(context.Context) *connect.BidiStreamForClient[v11.PortFrame, v11.PortFrame]
 	ListeningPorts(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v11.ListeningPortsResponse], error)
 	// Freeze closes I/O before the host pauses the machine; Thaw reopens it.
+	// Advance serializes a running fence with final workspace publication.
+	Advance(context.Context, *connect.Request[v11.Fence]) (*connect.Response[v1.Empty], error)
 	Freeze(context.Context, *connect.Request[v1.FreezeRequest]) (*connect.Response[v1.FreezeResponse], error)
 	Thaw(context.Context, *connect.Request[v1.ThawRequest]) (*connect.Response[v1.ThawResponse], error)
 	// The workload's process log, kept in the guest until the host
@@ -228,6 +236,12 @@ func NewAgentServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(agentServiceMethods.ByName("SignalProcess")),
 			connect.WithClientOptions(opts...),
 		),
+		releaseProcess: connect.NewClient[v1.ProcessRef, v1.Empty](
+			httpClient,
+			baseURL+AgentServiceReleaseProcessProcedure,
+			connect.WithSchema(agentServiceMethods.ByName("ReleaseProcess")),
+			connect.WithClientOptions(opts...),
+		),
 		processScreen: connect.NewClient[v1.ProcessScreenRequest, v11.Screen](
 			httpClient,
 			baseURL+AgentServiceProcessScreenProcedure,
@@ -244,6 +258,12 @@ func NewAgentServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			httpClient,
 			baseURL+AgentServiceListeningPortsProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("ListeningPorts")),
+			connect.WithClientOptions(opts...),
+		),
+		advance: connect.NewClient[v11.Fence, v1.Empty](
+			httpClient,
+			baseURL+AgentServiceAdvanceProcedure,
+			connect.WithSchema(agentServiceMethods.ByName("Advance")),
 			connect.WithClientOptions(opts...),
 		),
 		freeze: connect.NewClient[v1.FreezeRequest, v1.FreezeResponse](
@@ -385,9 +405,11 @@ type agentServiceClient struct {
 	closeFeed                    *connect.Client[v1.ProcessRef, v1.Empty]
 	resizeProcess                *connect.Client[v1.ResizeRequest, v1.Empty]
 	signalProcess                *connect.Client[v1.SignalRequest, v1.Empty]
+	releaseProcess               *connect.Client[v1.ProcessRef, v1.Empty]
 	processScreen                *connect.Client[v1.ProcessScreenRequest, v11.Screen]
 	dialPort                     *connect.Client[v11.PortFrame, v11.PortFrame]
 	listeningPorts               *connect.Client[v1.Empty, v11.ListeningPortsResponse]
+	advance                      *connect.Client[v11.Fence, v1.Empty]
 	freeze                       *connect.Client[v1.FreezeRequest, v1.FreezeResponse]
 	thaw                         *connect.Client[v1.ThawRequest, v1.ThawResponse]
 	observeProcesses             *connect.Client[v11.ObserveProcessesRequest, v11.ProcessPage]
@@ -451,6 +473,11 @@ func (c *agentServiceClient) SignalProcess(ctx context.Context, req *connect.Req
 	return c.signalProcess.CallUnary(ctx, req)
 }
 
+// ReleaseProcess calls execenv.guest.v1.AgentService.ReleaseProcess.
+func (c *agentServiceClient) ReleaseProcess(ctx context.Context, req *connect.Request[v1.ProcessRef]) (*connect.Response[v1.Empty], error) {
+	return c.releaseProcess.CallUnary(ctx, req)
+}
+
 // ProcessScreen calls execenv.guest.v1.AgentService.ProcessScreen.
 func (c *agentServiceClient) ProcessScreen(ctx context.Context, req *connect.Request[v1.ProcessScreenRequest]) (*connect.Response[v11.Screen], error) {
 	return c.processScreen.CallUnary(ctx, req)
@@ -464,6 +491,11 @@ func (c *agentServiceClient) DialPort(ctx context.Context) *connect.BidiStreamFo
 // ListeningPorts calls execenv.guest.v1.AgentService.ListeningPorts.
 func (c *agentServiceClient) ListeningPorts(ctx context.Context, req *connect.Request[v1.Empty]) (*connect.Response[v11.ListeningPortsResponse], error) {
 	return c.listeningPorts.CallUnary(ctx, req)
+}
+
+// Advance calls execenv.guest.v1.AgentService.Advance.
+func (c *agentServiceClient) Advance(ctx context.Context, req *connect.Request[v11.Fence]) (*connect.Response[v1.Empty], error) {
+	return c.advance.CallUnary(ctx, req)
 }
 
 // Freeze calls execenv.guest.v1.AgentService.Freeze.
@@ -578,26 +610,29 @@ type AgentServiceHandler interface {
 	Hello(context.Context, *connect.Request[v1.HelloRequest]) (*connect.Response[v1.HelloResponse], error)
 	// Processes, by tag. The guest runs them inside the contained workload
 	// and keeps the newest output of each stream by absolute offset; the host
-	// keeps the longer history, grace and timeout.
+	// manages the attachment history, grace and timeout.
 	Spawn(context.Context, *connect.Request[v1.SpawnRequest]) (*connect.Response[v1.SpawnResponse], error)
 	// ListProcesses describes every process the guest holds, so a restarted
 	// host can adopt them.
 	ListProcesses(context.Context, *connect.Request[v1.ListProcessesRequest]) (*connect.Response[v1.ListProcessesResponse], error)
 	// Output streams the process's output from the given offsets, each chunk
-	// with its stream and offset, then its exit. It opens with an empty event
-	// as soon as the guest has the process.
+	// with its stream and offset, then its exit. The opening event supplies
+	// absolute offsets acquired together under the output lock.
 	Output(context.Context, *connect.Request[v1.OutputRequest], *connect.ServerStream[v1.OutputResponse]) error
 	// Feed acknowledges the input offset after the process takes the bytes.
 	Feed(context.Context, *connect.Request[v1.FeedRequest]) (*connect.Response[v1.FeedResponse], error)
 	CloseFeed(context.Context, *connect.Request[v1.ProcessRef]) (*connect.Response[v1.Empty], error)
 	ResizeProcess(context.Context, *connect.Request[v1.ResizeRequest]) (*connect.Response[v1.Empty], error)
 	SignalProcess(context.Context, *connect.Request[v1.SignalRequest]) (*connect.Response[v1.Empty], error)
+	ReleaseProcess(context.Context, *connect.Request[v1.ProcessRef]) (*connect.Response[v1.Empty], error)
 	// ProcessScreen is a terminal process's screen, from the helper's own
 	// headless terminal fed every byte the process wrote.
 	ProcessScreen(context.Context, *connect.Request[v1.ProcessScreenRequest]) (*connect.Response[v11.Screen], error)
 	DialPort(context.Context, *connect.BidiStream[v11.PortFrame, v11.PortFrame]) error
 	ListeningPorts(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v11.ListeningPortsResponse], error)
 	// Freeze closes I/O before the host pauses the machine; Thaw reopens it.
+	// Advance serializes a running fence with final workspace publication.
+	Advance(context.Context, *connect.Request[v11.Fence]) (*connect.Response[v1.Empty], error)
 	Freeze(context.Context, *connect.Request[v1.FreezeRequest]) (*connect.Response[v1.FreezeResponse], error)
 	Thaw(context.Context, *connect.Request[v1.ThawRequest]) (*connect.Response[v1.ThawResponse], error)
 	// The workload's process log, kept in the guest until the host
@@ -680,6 +715,12 @@ func NewAgentServiceHandler(svc AgentServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(agentServiceMethods.ByName("SignalProcess")),
 		connect.WithHandlerOptions(opts...),
 	)
+	agentServiceReleaseProcessHandler := connect.NewUnaryHandler(
+		AgentServiceReleaseProcessProcedure,
+		svc.ReleaseProcess,
+		connect.WithSchema(agentServiceMethods.ByName("ReleaseProcess")),
+		connect.WithHandlerOptions(opts...),
+	)
 	agentServiceProcessScreenHandler := connect.NewUnaryHandler(
 		AgentServiceProcessScreenProcedure,
 		svc.ProcessScreen,
@@ -696,6 +737,12 @@ func NewAgentServiceHandler(svc AgentServiceHandler, opts ...connect.HandlerOpti
 		AgentServiceListeningPortsProcedure,
 		svc.ListeningPorts,
 		connect.WithSchema(agentServiceMethods.ByName("ListeningPorts")),
+		connect.WithHandlerOptions(opts...),
+	)
+	agentServiceAdvanceHandler := connect.NewUnaryHandler(
+		AgentServiceAdvanceProcedure,
+		svc.Advance,
+		connect.WithSchema(agentServiceMethods.ByName("Advance")),
 		connect.WithHandlerOptions(opts...),
 	)
 	agentServiceFreezeHandler := connect.NewUnaryHandler(
@@ -842,12 +889,16 @@ func NewAgentServiceHandler(svc AgentServiceHandler, opts ...connect.HandlerOpti
 			agentServiceResizeProcessHandler.ServeHTTP(w, r)
 		case AgentServiceSignalProcessProcedure:
 			agentServiceSignalProcessHandler.ServeHTTP(w, r)
+		case AgentServiceReleaseProcessProcedure:
+			agentServiceReleaseProcessHandler.ServeHTTP(w, r)
 		case AgentServiceProcessScreenProcedure:
 			agentServiceProcessScreenHandler.ServeHTTP(w, r)
 		case AgentServiceDialPortProcedure:
 			agentServiceDialPortHandler.ServeHTTP(w, r)
 		case AgentServiceListeningPortsProcedure:
 			agentServiceListeningPortsHandler.ServeHTTP(w, r)
+		case AgentServiceAdvanceProcedure:
+			agentServiceAdvanceHandler.ServeHTTP(w, r)
 		case AgentServiceFreezeProcedure:
 			agentServiceFreezeHandler.ServeHTTP(w, r)
 		case AgentServiceThawProcedure:
@@ -931,6 +982,10 @@ func (UnimplementedAgentServiceHandler) SignalProcess(context.Context, *connect.
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("execenv.guest.v1.AgentService.SignalProcess is not implemented"))
 }
 
+func (UnimplementedAgentServiceHandler) ReleaseProcess(context.Context, *connect.Request[v1.ProcessRef]) (*connect.Response[v1.Empty], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("execenv.guest.v1.AgentService.ReleaseProcess is not implemented"))
+}
+
 func (UnimplementedAgentServiceHandler) ProcessScreen(context.Context, *connect.Request[v1.ProcessScreenRequest]) (*connect.Response[v11.Screen], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("execenv.guest.v1.AgentService.ProcessScreen is not implemented"))
 }
@@ -941,6 +996,10 @@ func (UnimplementedAgentServiceHandler) DialPort(context.Context, *connect.BidiS
 
 func (UnimplementedAgentServiceHandler) ListeningPorts(context.Context, *connect.Request[v1.Empty]) (*connect.Response[v11.ListeningPortsResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("execenv.guest.v1.AgentService.ListeningPorts is not implemented"))
+}
+
+func (UnimplementedAgentServiceHandler) Advance(context.Context, *connect.Request[v11.Fence]) (*connect.Response[v1.Empty], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("execenv.guest.v1.AgentService.Advance is not implemented"))
 }
 
 func (UnimplementedAgentServiceHandler) Freeze(context.Context, *connect.Request[v1.FreezeRequest]) (*connect.Response[v1.FreezeResponse], error) {

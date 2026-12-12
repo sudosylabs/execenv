@@ -57,6 +57,9 @@ const (
 	// ProcessServiceSignalProcessProcedure is the fully-qualified name of the ProcessService's
 	// SignalProcess RPC.
 	ProcessServiceSignalProcessProcedure = "/execenv.v1.ProcessService/SignalProcess"
+	// ProcessServiceReleaseProcessProcedure is the fully-qualified name of the ProcessService's
+	// ReleaseProcess RPC.
+	ProcessServiceReleaseProcessProcedure = "/execenv.v1.ProcessService/ReleaseProcess"
 	// ProcessServiceGetScreenProcedure is the fully-qualified name of the ProcessService's GetScreen
 	// RPC.
 	ProcessServiceGetScreenProcedure = "/execenv.v1.ProcessService/GetScreen"
@@ -76,6 +79,8 @@ type ProcessServiceClient interface {
 	CloseInput(context.Context, *connect.Request[v1.CloseInputRequest]) (*connect.Response[v1.CloseInputResponse], error)
 	ResizeProcess(context.Context, *connect.Request[v1.ResizeProcessRequest]) (*connect.Response[v1.ResizeProcessResponse], error)
 	SignalProcess(context.Context, *connect.Request[v1.SignalProcessRequest]) (*connect.Response[v1.SignalProcessResponse], error)
+	// ReleaseProcess forgets only the named, completed process incarnation.
+	ReleaseProcess(context.Context, *connect.Request[v1.ReleaseProcessRequest]) (*connect.Response[v1.ReleaseProcessResponse], error)
 	// Screen is a terminal process's screen now, as of an output offset.
 	GetScreen(context.Context, *connect.Request[v1.GetScreenRequest]) (*connect.Response[v1.Screen], error)
 }
@@ -139,6 +144,12 @@ func NewProcessServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(processServiceMethods.ByName("SignalProcess")),
 			connect.WithClientOptions(opts...),
 		),
+		releaseProcess: connect.NewClient[v1.ReleaseProcessRequest, v1.ReleaseProcessResponse](
+			httpClient,
+			baseURL+ProcessServiceReleaseProcessProcedure,
+			connect.WithSchema(processServiceMethods.ByName("ReleaseProcess")),
+			connect.WithClientOptions(opts...),
+		),
 		getScreen: connect.NewClient[v1.GetScreenRequest, v1.Screen](
 			httpClient,
 			baseURL+ProcessServiceGetScreenProcedure,
@@ -150,15 +161,16 @@ func NewProcessServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 
 // processServiceClient implements ProcessServiceClient.
 type processServiceClient struct {
-	startProcess  *connect.Client[v1.StartProcessRequest, v1.ProcessInfo]
-	getProcess    *connect.Client[v1.GetProcessRequest, v1.ProcessInfo]
-	listProcesses *connect.Client[v1.ListProcessesRequest, v1.ListProcessesResponse]
-	attachProcess *connect.Client[v1.AttachProcessRequest, v1.OutputEvent]
-	writeInput    *connect.Client[v1.WriteInputRequest, v1.WriteInputResponse]
-	closeInput    *connect.Client[v1.CloseInputRequest, v1.CloseInputResponse]
-	resizeProcess *connect.Client[v1.ResizeProcessRequest, v1.ResizeProcessResponse]
-	signalProcess *connect.Client[v1.SignalProcessRequest, v1.SignalProcessResponse]
-	getScreen     *connect.Client[v1.GetScreenRequest, v1.Screen]
+	startProcess   *connect.Client[v1.StartProcessRequest, v1.ProcessInfo]
+	getProcess     *connect.Client[v1.GetProcessRequest, v1.ProcessInfo]
+	listProcesses  *connect.Client[v1.ListProcessesRequest, v1.ListProcessesResponse]
+	attachProcess  *connect.Client[v1.AttachProcessRequest, v1.OutputEvent]
+	writeInput     *connect.Client[v1.WriteInputRequest, v1.WriteInputResponse]
+	closeInput     *connect.Client[v1.CloseInputRequest, v1.CloseInputResponse]
+	resizeProcess  *connect.Client[v1.ResizeProcessRequest, v1.ResizeProcessResponse]
+	signalProcess  *connect.Client[v1.SignalProcessRequest, v1.SignalProcessResponse]
+	releaseProcess *connect.Client[v1.ReleaseProcessRequest, v1.ReleaseProcessResponse]
+	getScreen      *connect.Client[v1.GetScreenRequest, v1.Screen]
 }
 
 // StartProcess calls execenv.v1.ProcessService.StartProcess.
@@ -201,6 +213,11 @@ func (c *processServiceClient) SignalProcess(ctx context.Context, req *connect.R
 	return c.signalProcess.CallUnary(ctx, req)
 }
 
+// ReleaseProcess calls execenv.v1.ProcessService.ReleaseProcess.
+func (c *processServiceClient) ReleaseProcess(ctx context.Context, req *connect.Request[v1.ReleaseProcessRequest]) (*connect.Response[v1.ReleaseProcessResponse], error) {
+	return c.releaseProcess.CallUnary(ctx, req)
+}
+
 // GetScreen calls execenv.v1.ProcessService.GetScreen.
 func (c *processServiceClient) GetScreen(ctx context.Context, req *connect.Request[v1.GetScreenRequest]) (*connect.Response[v1.Screen], error) {
 	return c.getScreen.CallUnary(ctx, req)
@@ -220,6 +237,8 @@ type ProcessServiceHandler interface {
 	CloseInput(context.Context, *connect.Request[v1.CloseInputRequest]) (*connect.Response[v1.CloseInputResponse], error)
 	ResizeProcess(context.Context, *connect.Request[v1.ResizeProcessRequest]) (*connect.Response[v1.ResizeProcessResponse], error)
 	SignalProcess(context.Context, *connect.Request[v1.SignalProcessRequest]) (*connect.Response[v1.SignalProcessResponse], error)
+	// ReleaseProcess forgets only the named, completed process incarnation.
+	ReleaseProcess(context.Context, *connect.Request[v1.ReleaseProcessRequest]) (*connect.Response[v1.ReleaseProcessResponse], error)
 	// Screen is a terminal process's screen now, as of an output offset.
 	GetScreen(context.Context, *connect.Request[v1.GetScreenRequest]) (*connect.Response[v1.Screen], error)
 }
@@ -279,6 +298,12 @@ func NewProcessServiceHandler(svc ProcessServiceHandler, opts ...connect.Handler
 		connect.WithSchema(processServiceMethods.ByName("SignalProcess")),
 		connect.WithHandlerOptions(opts...),
 	)
+	processServiceReleaseProcessHandler := connect.NewUnaryHandler(
+		ProcessServiceReleaseProcessProcedure,
+		svc.ReleaseProcess,
+		connect.WithSchema(processServiceMethods.ByName("ReleaseProcess")),
+		connect.WithHandlerOptions(opts...),
+	)
 	processServiceGetScreenHandler := connect.NewUnaryHandler(
 		ProcessServiceGetScreenProcedure,
 		svc.GetScreen,
@@ -303,6 +328,8 @@ func NewProcessServiceHandler(svc ProcessServiceHandler, opts ...connect.Handler
 			processServiceResizeProcessHandler.ServeHTTP(w, r)
 		case ProcessServiceSignalProcessProcedure:
 			processServiceSignalProcessHandler.ServeHTTP(w, r)
+		case ProcessServiceReleaseProcessProcedure:
+			processServiceReleaseProcessHandler.ServeHTTP(w, r)
 		case ProcessServiceGetScreenProcedure:
 			processServiceGetScreenHandler.ServeHTTP(w, r)
 		default:
@@ -344,6 +371,10 @@ func (UnimplementedProcessServiceHandler) ResizeProcess(context.Context, *connec
 
 func (UnimplementedProcessServiceHandler) SignalProcess(context.Context, *connect.Request[v1.SignalProcessRequest]) (*connect.Response[v1.SignalProcessResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("execenv.v1.ProcessService.SignalProcess is not implemented"))
+}
+
+func (UnimplementedProcessServiceHandler) ReleaseProcess(context.Context, *connect.Request[v1.ReleaseProcessRequest]) (*connect.Response[v1.ReleaseProcessResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("execenv.v1.ProcessService.ReleaseProcess is not implemented"))
 }
 
 func (UnimplementedProcessServiceHandler) GetScreen(context.Context, *connect.Request[v1.GetScreenRequest]) (*connect.Response[v1.Screen], error) {

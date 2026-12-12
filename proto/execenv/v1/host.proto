@@ -202,7 +202,7 @@ message EnsureGrantResponse {
 message RevokeGrantRequest {
   string grant_id = 1;
   // epoch, when set, revokes only that incarnation; another one is
-  // ErrConflict.
+  // already retired and succeeds without affecting the replacement.
   string epoch = 2;
 }
 

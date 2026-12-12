@@ -26,9 +26,10 @@ const protocol = 4
 
 // Features this host offers. A client names the ones it needs in Hello.
 const (
-	FeatureControl    = "control"
-	FeatureJournal    = "journal"
-	FeatureProcessLog = "process_log"
+	FeatureProcessRelease = "process_release"
+	FeatureControl        = "control"
+	FeatureJournal        = "journal"
+	FeatureProcessLog     = "process_log"
 	// FeatureObserveWait is a host whose Observe waits for a change.
 	FeatureObserveWait = "observe_wait"
 	// FeatureObservationTag is a host that names, on each observation, the
@@ -40,7 +41,9 @@ const (
 	FeaturePortConnections = "port_connections"
 )
 
-var features = []string{FeaturePortConnections, FeatureControl, FeatureJournal, FeatureProcess, FeatureProcessLog, FeatureSeed, FeatureFiles, FeatureScreen, FeatureGrants, FeatureObserveWait, FeatureObservationTag, FeatureOverwrite}
+var requiredFeatures = []string{FeaturePortConnections, FeatureControl, FeatureJournal, FeatureProcess, FeatureProcessLog, FeatureSeed, FeatureFiles, FeatureScreen, FeatureGrants, FeatureObserveWait, FeatureObservationTag, FeatureOverwrite}
+
+var features = append(requiredFeatures[:len(requiredFeatures):len(requiredFeatures)], FeatureProcessRelease)
 
 // Window sizes for HTTP/2 flow control. The host receives uploads and
 // keystrokes; uploads need the large window.

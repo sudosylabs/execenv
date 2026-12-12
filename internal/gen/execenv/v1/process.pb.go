@@ -1108,6 +1108,110 @@ func (*SignalProcessResponse) Descriptor() ([]byte, []int) {
 	return file_execenv_v1_process_proto_rawDescGZIP(), []int{16}
 }
 
+type ReleaseProcessRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fence         *Fence                 `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	Tag           string                 `protobuf:"bytes,2,opt,name=tag,proto3" json:"tag,omitempty"`
+	Pid           int32                  `protobuf:"varint,3,opt,name=pid,proto3" json:"pid,omitempty"`
+	Started       *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=started,proto3" json:"started,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReleaseProcessRequest) Reset() {
+	*x = ReleaseProcessRequest{}
+	mi := &file_execenv_v1_process_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseProcessRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseProcessRequest) ProtoMessage() {}
+
+func (x *ReleaseProcessRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_execenv_v1_process_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseProcessRequest.ProtoReflect.Descriptor instead.
+func (*ReleaseProcessRequest) Descriptor() ([]byte, []int) {
+	return file_execenv_v1_process_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ReleaseProcessRequest) GetFence() *Fence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *ReleaseProcessRequest) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+func (x *ReleaseProcessRequest) GetPid() int32 {
+	if x != nil {
+		return x.Pid
+	}
+	return 0
+}
+
+func (x *ReleaseProcessRequest) GetStarted() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Started
+	}
+	return nil
+}
+
+type ReleaseProcessResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReleaseProcessResponse) Reset() {
+	*x = ReleaseProcessResponse{}
+	mi := &file_execenv_v1_process_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseProcessResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseProcessResponse) ProtoMessage() {}
+
+func (x *ReleaseProcessResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_execenv_v1_process_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseProcessResponse.ProtoReflect.Descriptor instead.
+func (*ReleaseProcessResponse) Descriptor() ([]byte, []int) {
+	return file_execenv_v1_process_proto_rawDescGZIP(), []int{18}
+}
+
 type GetScreenRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	GrantId       string                 `protobuf:"bytes,1,opt,name=grant_id,json=grantId,proto3" json:"grant_id,omitempty"`
@@ -1119,7 +1223,7 @@ type GetScreenRequest struct {
 
 func (x *GetScreenRequest) Reset() {
 	*x = GetScreenRequest{}
-	mi := &file_execenv_v1_process_proto_msgTypes[17]
+	mi := &file_execenv_v1_process_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1131,7 +1235,7 @@ func (x *GetScreenRequest) String() string {
 func (*GetScreenRequest) ProtoMessage() {}
 
 func (x *GetScreenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_execenv_v1_process_proto_msgTypes[17]
+	mi := &file_execenv_v1_process_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1144,7 +1248,7 @@ func (x *GetScreenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetScreenRequest.ProtoReflect.Descriptor instead.
 func (*GetScreenRequest) Descriptor() ([]byte, []int) {
-	return file_execenv_v1_process_proto_rawDescGZIP(), []int{17}
+	return file_execenv_v1_process_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GetScreenRequest) GetGrantId() string {
@@ -1187,7 +1291,7 @@ type Screen struct {
 
 func (x *Screen) Reset() {
 	*x = Screen{}
-	mi := &file_execenv_v1_process_proto_msgTypes[18]
+	mi := &file_execenv_v1_process_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1199,7 +1303,7 @@ func (x *Screen) String() string {
 func (*Screen) ProtoMessage() {}
 
 func (x *Screen) ProtoReflect() protoreflect.Message {
-	mi := &file_execenv_v1_process_proto_msgTypes[18]
+	mi := &file_execenv_v1_process_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1212,7 +1316,7 @@ func (x *Screen) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Screen.ProtoReflect.Descriptor instead.
 func (*Screen) Descriptor() ([]byte, []int) {
-	return file_execenv_v1_process_proto_rawDescGZIP(), []int{18}
+	return file_execenv_v1_process_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Screen) GetData() []byte {
@@ -1355,7 +1459,13 @@ const file_execenv_v1_process_proto_rawDesc = "" +
 	"\x05fence\x18\x01 \x01(\v2\x11.execenv.v1.FenceR\x05fence\x12\x10\n" +
 	"\x03tag\x18\x02 \x01(\tR\x03tag\x12\x16\n" +
 	"\x06signal\x18\x03 \x01(\tR\x06signal\"\x17\n" +
-	"\x15SignalProcessResponse\"U\n" +
+	"\x15SignalProcessResponse\"\x9a\x01\n" +
+	"\x15ReleaseProcessRequest\x12'\n" +
+	"\x05fence\x18\x01 \x01(\v2\x11.execenv.v1.FenceR\x05fence\x12\x10\n" +
+	"\x03tag\x18\x02 \x01(\tR\x03tag\x12\x10\n" +
+	"\x03pid\x18\x03 \x01(\x05R\x03pid\x124\n" +
+	"\astarted\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\astarted\"\x18\n" +
+	"\x16ReleaseProcessResponse\"U\n" +
 	"\x10GetScreenRequest\x12\x19\n" +
 	"\bgrant_id\x18\x01 \x01(\tR\agrantId\x12\x14\n" +
 	"\x05epoch\x18\x02 \x01(\tR\x05epoch\x12\x10\n" +
@@ -1378,7 +1488,7 @@ const file_execenv_v1_process_proto_rawDesc = "" +
 	"\x10OUTPUT_KIND_DATA\x10\x01\x12\x19\n" +
 	"\x15OUTPUT_KIND_TRUNCATED\x10\x02\x12\x14\n" +
 	"\x10OUTPUT_KIND_EXIT\x10\x03\x12\x18\n" +
-	"\x14OUTPUT_KIND_ATTACHED\x10\x042\xc9\x05\n" +
+	"\x14OUTPUT_KIND_ATTACHED\x10\x042\xa2\x06\n" +
 	"\x0eProcessService\x12H\n" +
 	"\fStartProcess\x12\x1f.execenv.v1.StartProcessRequest\x1a\x17.execenv.v1.ProcessInfo\x12D\n" +
 	"\n" +
@@ -1390,7 +1500,8 @@ const file_execenv_v1_process_proto_rawDesc = "" +
 	"\n" +
 	"CloseInput\x12\x1d.execenv.v1.CloseInputRequest\x1a\x1e.execenv.v1.CloseInputResponse\x12T\n" +
 	"\rResizeProcess\x12 .execenv.v1.ResizeProcessRequest\x1a!.execenv.v1.ResizeProcessResponse\x12T\n" +
-	"\rSignalProcess\x12 .execenv.v1.SignalProcessRequest\x1a!.execenv.v1.SignalProcessResponse\x12=\n" +
+	"\rSignalProcess\x12 .execenv.v1.SignalProcessRequest\x1a!.execenv.v1.SignalProcessResponse\x12W\n" +
+	"\x0eReleaseProcess\x12!.execenv.v1.ReleaseProcessRequest\x1a\".execenv.v1.ReleaseProcessResponse\x12=\n" +
 	"\tGetScreen\x12\x1c.execenv.v1.GetScreenRequest\x1a\x12.execenv.v1.ScreenBAZ?github.com/sudosylabs/execenv/internal/gen/execenv/v1;execenvv1b\x06proto3"
 
 var (
@@ -1406,80 +1517,86 @@ func file_execenv_v1_process_proto_rawDescGZIP() []byte {
 }
 
 var file_execenv_v1_process_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_execenv_v1_process_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_execenv_v1_process_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_execenv_v1_process_proto_goTypes = []any{
-	(OutputKind)(0),               // 0: execenv.v1.OutputKind
-	(*ProcessSpec)(nil),           // 1: execenv.v1.ProcessSpec
-	(*ExitStatus)(nil),            // 2: execenv.v1.ExitStatus
-	(*ProcessInfo)(nil),           // 3: execenv.v1.ProcessInfo
-	(*StartProcessRequest)(nil),   // 4: execenv.v1.StartProcessRequest
-	(*GetProcessRequest)(nil),     // 5: execenv.v1.GetProcessRequest
-	(*ListProcessesRequest)(nil),  // 6: execenv.v1.ListProcessesRequest
-	(*ListProcessesResponse)(nil), // 7: execenv.v1.ListProcessesResponse
-	(*AttachProcessRequest)(nil),  // 8: execenv.v1.AttachProcessRequest
-	(*OutputEvent)(nil),           // 9: execenv.v1.OutputEvent
-	(*WriteInputRequest)(nil),     // 10: execenv.v1.WriteInputRequest
-	(*WriteInputResponse)(nil),    // 11: execenv.v1.WriteInputResponse
-	(*CloseInputRequest)(nil),     // 12: execenv.v1.CloseInputRequest
-	(*CloseInputResponse)(nil),    // 13: execenv.v1.CloseInputResponse
-	(*ResizeProcessRequest)(nil),  // 14: execenv.v1.ResizeProcessRequest
-	(*ResizeProcessResponse)(nil), // 15: execenv.v1.ResizeProcessResponse
-	(*SignalProcessRequest)(nil),  // 16: execenv.v1.SignalProcessRequest
-	(*SignalProcessResponse)(nil), // 17: execenv.v1.SignalProcessResponse
-	(*GetScreenRequest)(nil),      // 18: execenv.v1.GetScreenRequest
-	(*Screen)(nil),                // 19: execenv.v1.Screen
-	nil,                           // 20: execenv.v1.ProcessSpec.EnvEntry
-	nil,                           // 21: execenv.v1.ProcessInfo.OutputEntry
-	nil,                           // 22: execenv.v1.AttachProcessRequest.FromEntry
-	(*Window)(nil),                // 23: execenv.v1.Window
-	(*durationpb.Duration)(nil),   // 24: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil), // 25: google.protobuf.Timestamp
-	(*Fence)(nil),                 // 26: execenv.v1.Fence
+	(OutputKind)(0),                // 0: execenv.v1.OutputKind
+	(*ProcessSpec)(nil),            // 1: execenv.v1.ProcessSpec
+	(*ExitStatus)(nil),             // 2: execenv.v1.ExitStatus
+	(*ProcessInfo)(nil),            // 3: execenv.v1.ProcessInfo
+	(*StartProcessRequest)(nil),    // 4: execenv.v1.StartProcessRequest
+	(*GetProcessRequest)(nil),      // 5: execenv.v1.GetProcessRequest
+	(*ListProcessesRequest)(nil),   // 6: execenv.v1.ListProcessesRequest
+	(*ListProcessesResponse)(nil),  // 7: execenv.v1.ListProcessesResponse
+	(*AttachProcessRequest)(nil),   // 8: execenv.v1.AttachProcessRequest
+	(*OutputEvent)(nil),            // 9: execenv.v1.OutputEvent
+	(*WriteInputRequest)(nil),      // 10: execenv.v1.WriteInputRequest
+	(*WriteInputResponse)(nil),     // 11: execenv.v1.WriteInputResponse
+	(*CloseInputRequest)(nil),      // 12: execenv.v1.CloseInputRequest
+	(*CloseInputResponse)(nil),     // 13: execenv.v1.CloseInputResponse
+	(*ResizeProcessRequest)(nil),   // 14: execenv.v1.ResizeProcessRequest
+	(*ResizeProcessResponse)(nil),  // 15: execenv.v1.ResizeProcessResponse
+	(*SignalProcessRequest)(nil),   // 16: execenv.v1.SignalProcessRequest
+	(*SignalProcessResponse)(nil),  // 17: execenv.v1.SignalProcessResponse
+	(*ReleaseProcessRequest)(nil),  // 18: execenv.v1.ReleaseProcessRequest
+	(*ReleaseProcessResponse)(nil), // 19: execenv.v1.ReleaseProcessResponse
+	(*GetScreenRequest)(nil),       // 20: execenv.v1.GetScreenRequest
+	(*Screen)(nil),                 // 21: execenv.v1.Screen
+	nil,                            // 22: execenv.v1.ProcessSpec.EnvEntry
+	nil,                            // 23: execenv.v1.ProcessInfo.OutputEntry
+	nil,                            // 24: execenv.v1.AttachProcessRequest.FromEntry
+	(*Window)(nil),                 // 25: execenv.v1.Window
+	(*durationpb.Duration)(nil),    // 26: google.protobuf.Duration
+	(*timestamppb.Timestamp)(nil),  // 27: google.protobuf.Timestamp
+	(*Fence)(nil),                  // 28: execenv.v1.Fence
 }
 var file_execenv_v1_process_proto_depIdxs = []int32{
-	20, // 0: execenv.v1.ProcessSpec.env:type_name -> execenv.v1.ProcessSpec.EnvEntry
-	23, // 1: execenv.v1.ProcessSpec.pty:type_name -> execenv.v1.Window
-	24, // 2: execenv.v1.ProcessSpec.detach_grace:type_name -> google.protobuf.Duration
-	24, // 3: execenv.v1.ProcessSpec.timeout:type_name -> google.protobuf.Duration
-	25, // 4: execenv.v1.ProcessInfo.started:type_name -> google.protobuf.Timestamp
+	22, // 0: execenv.v1.ProcessSpec.env:type_name -> execenv.v1.ProcessSpec.EnvEntry
+	25, // 1: execenv.v1.ProcessSpec.pty:type_name -> execenv.v1.Window
+	26, // 2: execenv.v1.ProcessSpec.detach_grace:type_name -> google.protobuf.Duration
+	26, // 3: execenv.v1.ProcessSpec.timeout:type_name -> google.protobuf.Duration
+	27, // 4: execenv.v1.ProcessInfo.started:type_name -> google.protobuf.Timestamp
 	2,  // 5: execenv.v1.ProcessInfo.exit:type_name -> execenv.v1.ExitStatus
-	21, // 6: execenv.v1.ProcessInfo.output:type_name -> execenv.v1.ProcessInfo.OutputEntry
-	25, // 7: execenv.v1.ProcessInfo.ended:type_name -> google.protobuf.Timestamp
-	26, // 8: execenv.v1.StartProcessRequest.fence:type_name -> execenv.v1.Fence
+	23, // 6: execenv.v1.ProcessInfo.output:type_name -> execenv.v1.ProcessInfo.OutputEntry
+	27, // 7: execenv.v1.ProcessInfo.ended:type_name -> google.protobuf.Timestamp
+	28, // 8: execenv.v1.StartProcessRequest.fence:type_name -> execenv.v1.Fence
 	1,  // 9: execenv.v1.StartProcessRequest.spec:type_name -> execenv.v1.ProcessSpec
 	3,  // 10: execenv.v1.ListProcessesResponse.processes:type_name -> execenv.v1.ProcessInfo
-	22, // 11: execenv.v1.AttachProcessRequest.from:type_name -> execenv.v1.AttachProcessRequest.FromEntry
+	24, // 11: execenv.v1.AttachProcessRequest.from:type_name -> execenv.v1.AttachProcessRequest.FromEntry
 	0,  // 12: execenv.v1.OutputEvent.kind:type_name -> execenv.v1.OutputKind
 	2,  // 13: execenv.v1.OutputEvent.exit:type_name -> execenv.v1.ExitStatus
-	26, // 14: execenv.v1.WriteInputRequest.fence:type_name -> execenv.v1.Fence
-	26, // 15: execenv.v1.CloseInputRequest.fence:type_name -> execenv.v1.Fence
-	26, // 16: execenv.v1.ResizeProcessRequest.fence:type_name -> execenv.v1.Fence
-	23, // 17: execenv.v1.ResizeProcessRequest.window:type_name -> execenv.v1.Window
-	26, // 18: execenv.v1.SignalProcessRequest.fence:type_name -> execenv.v1.Fence
-	23, // 19: execenv.v1.Screen.window:type_name -> execenv.v1.Window
-	4,  // 20: execenv.v1.ProcessService.StartProcess:input_type -> execenv.v1.StartProcessRequest
-	5,  // 21: execenv.v1.ProcessService.GetProcess:input_type -> execenv.v1.GetProcessRequest
-	6,  // 22: execenv.v1.ProcessService.ListProcesses:input_type -> execenv.v1.ListProcessesRequest
-	8,  // 23: execenv.v1.ProcessService.AttachProcess:input_type -> execenv.v1.AttachProcessRequest
-	10, // 24: execenv.v1.ProcessService.WriteInput:input_type -> execenv.v1.WriteInputRequest
-	12, // 25: execenv.v1.ProcessService.CloseInput:input_type -> execenv.v1.CloseInputRequest
-	14, // 26: execenv.v1.ProcessService.ResizeProcess:input_type -> execenv.v1.ResizeProcessRequest
-	16, // 27: execenv.v1.ProcessService.SignalProcess:input_type -> execenv.v1.SignalProcessRequest
-	18, // 28: execenv.v1.ProcessService.GetScreen:input_type -> execenv.v1.GetScreenRequest
-	3,  // 29: execenv.v1.ProcessService.StartProcess:output_type -> execenv.v1.ProcessInfo
-	3,  // 30: execenv.v1.ProcessService.GetProcess:output_type -> execenv.v1.ProcessInfo
-	7,  // 31: execenv.v1.ProcessService.ListProcesses:output_type -> execenv.v1.ListProcessesResponse
-	9,  // 32: execenv.v1.ProcessService.AttachProcess:output_type -> execenv.v1.OutputEvent
-	11, // 33: execenv.v1.ProcessService.WriteInput:output_type -> execenv.v1.WriteInputResponse
-	13, // 34: execenv.v1.ProcessService.CloseInput:output_type -> execenv.v1.CloseInputResponse
-	15, // 35: execenv.v1.ProcessService.ResizeProcess:output_type -> execenv.v1.ResizeProcessResponse
-	17, // 36: execenv.v1.ProcessService.SignalProcess:output_type -> execenv.v1.SignalProcessResponse
-	19, // 37: execenv.v1.ProcessService.GetScreen:output_type -> execenv.v1.Screen
-	29, // [29:38] is the sub-list for method output_type
-	20, // [20:29] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	28, // 14: execenv.v1.WriteInputRequest.fence:type_name -> execenv.v1.Fence
+	28, // 15: execenv.v1.CloseInputRequest.fence:type_name -> execenv.v1.Fence
+	28, // 16: execenv.v1.ResizeProcessRequest.fence:type_name -> execenv.v1.Fence
+	25, // 17: execenv.v1.ResizeProcessRequest.window:type_name -> execenv.v1.Window
+	28, // 18: execenv.v1.SignalProcessRequest.fence:type_name -> execenv.v1.Fence
+	28, // 19: execenv.v1.ReleaseProcessRequest.fence:type_name -> execenv.v1.Fence
+	27, // 20: execenv.v1.ReleaseProcessRequest.started:type_name -> google.protobuf.Timestamp
+	25, // 21: execenv.v1.Screen.window:type_name -> execenv.v1.Window
+	4,  // 22: execenv.v1.ProcessService.StartProcess:input_type -> execenv.v1.StartProcessRequest
+	5,  // 23: execenv.v1.ProcessService.GetProcess:input_type -> execenv.v1.GetProcessRequest
+	6,  // 24: execenv.v1.ProcessService.ListProcesses:input_type -> execenv.v1.ListProcessesRequest
+	8,  // 25: execenv.v1.ProcessService.AttachProcess:input_type -> execenv.v1.AttachProcessRequest
+	10, // 26: execenv.v1.ProcessService.WriteInput:input_type -> execenv.v1.WriteInputRequest
+	12, // 27: execenv.v1.ProcessService.CloseInput:input_type -> execenv.v1.CloseInputRequest
+	14, // 28: execenv.v1.ProcessService.ResizeProcess:input_type -> execenv.v1.ResizeProcessRequest
+	16, // 29: execenv.v1.ProcessService.SignalProcess:input_type -> execenv.v1.SignalProcessRequest
+	18, // 30: execenv.v1.ProcessService.ReleaseProcess:input_type -> execenv.v1.ReleaseProcessRequest
+	20, // 31: execenv.v1.ProcessService.GetScreen:input_type -> execenv.v1.GetScreenRequest
+	3,  // 32: execenv.v1.ProcessService.StartProcess:output_type -> execenv.v1.ProcessInfo
+	3,  // 33: execenv.v1.ProcessService.GetProcess:output_type -> execenv.v1.ProcessInfo
+	7,  // 34: execenv.v1.ProcessService.ListProcesses:output_type -> execenv.v1.ListProcessesResponse
+	9,  // 35: execenv.v1.ProcessService.AttachProcess:output_type -> execenv.v1.OutputEvent
+	11, // 36: execenv.v1.ProcessService.WriteInput:output_type -> execenv.v1.WriteInputResponse
+	13, // 37: execenv.v1.ProcessService.CloseInput:output_type -> execenv.v1.CloseInputResponse
+	15, // 38: execenv.v1.ProcessService.ResizeProcess:output_type -> execenv.v1.ResizeProcessResponse
+	17, // 39: execenv.v1.ProcessService.SignalProcess:output_type -> execenv.v1.SignalProcessResponse
+	19, // 40: execenv.v1.ProcessService.ReleaseProcess:output_type -> execenv.v1.ReleaseProcessResponse
+	21, // 41: execenv.v1.ProcessService.GetScreen:output_type -> execenv.v1.Screen
+	32, // [32:42] is the sub-list for method output_type
+	22, // [22:32] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_execenv_v1_process_proto_init() }
@@ -1494,7 +1611,7 @@ func file_execenv_v1_process_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_execenv_v1_process_proto_rawDesc), len(file_execenv_v1_process_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   22,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,11 +37,12 @@ const (
 // connections to the host: one for control, terminals and the logs, one
 // for file content, so a large upload never delays a keystroke.
 type Client struct {
-	cfg          Config
-	capabilities execenv.Capabilities
-	ctx          context.Context
-	cancel       context.CancelFunc
-	transports   []*http.Transport
+	processRelease bool
+	cfg            Config
+	capabilities   execenv.Capabilities
+	ctx            context.Context
+	cancel         context.CancelFunc
+	transports     []*http.Transport
 
 	host    execenvv1connect.HostServiceClient
 	control execenvv1connect.ControlServiceClient
@@ -90,7 +92,7 @@ func New(cfg Config) (*Client, error) {
 	}
 	hctx, hcancel := context.WithTimeout(ctx, timeoutOrDefault(cfg.Timeout))
 	defer hcancel()
-	hello, err := c.host.Hello(hctx, connect.NewRequest(&execenvv1.HelloRequest{RequiredFeatures: features}))
+	hello, err := c.host.Hello(hctx, connect.NewRequest(&execenvv1.HelloRequest{RequiredFeatures: requiredFeatures}))
 	if err != nil {
 		_ = c.Close()
 		return nil, wire.HostError("dial", err)
@@ -99,6 +101,7 @@ func New(cfg Config) (*Client, error) {
 		_ = c.Close()
 		return nil, execenv.Error("dial", execenv.ErrFeature)
 	}
+	c.processRelease = slices.Contains(hello.Msg.GetFeatures(), FeatureProcessRelease)
 	c.capabilities = execenv.Capabilities{Isolated: hello.Msg.GetIsolated()}
 	return c, nil
 }
