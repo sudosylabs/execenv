@@ -228,7 +228,8 @@ type Env interface {
 	// ObserveProcesses returns up to limit process log events after the
 	// given sequence. A position before the acknowledged prefix is
 	// ErrLagged; one beyond the events produced so far, or a limit outside
-	// 1..MaxProcessPage, is ErrInvalid.
+	// 1..MaxProcessPage, is ErrInvalid. After the recorder fails, reading
+	// at the end of the retained events returns ErrUnavailable.
 	ObserveProcesses(ctx context.Context, fence ProjectionFence, after uint64, limit int) (ProcessPage, error)
 	// AcknowledgeProcesses releases the retained events through a
 	// sequence. Acknowledging past the events produced is ErrInvalid; an

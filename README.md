@@ -727,8 +727,10 @@ containers are not that certification.
 `ObserveProcesses` is an ordered log of every program the environment's
 workload starts and how each process ends. The guest helper records it from
 the guest kernel, outside the workload, so the workload cannot see, alter or
-suppress an event already recorded. Each event leaves the guest as soon as it
-is taken; the host keeps it until you acknowledge it.
+suppress an event already recorded. The helper keeps a bounded log in
+the guest and serves pages on demand. The log survives a host reconnect
+while the guest survives. Copy events you need before acknowledging them.
+Loss of the guest can also lose events you have not copied.
 
 ```go
 page, err := env.ObserveProcesses(ctx, fence, acknowledged, execenv.MaxProcessPage)
@@ -775,6 +777,9 @@ acknowledged = page.Next
   next sequence once acknowledgement frees space. If the guest kernel's own
   event buffer overflows, the loss is reported the same way, counted as 1
   because the kernel does not say how many.
+- If the recorder stops, the helper refuses new starts. You can still
+  page and acknowledge the retained prefix. At its end, reads return
+  `ErrUnavailable`. A new connection also requires a working recorder.
 - A cursor before the acknowledged prefix is `ErrLagged`; acknowledging or
   asking past the events produced is `ErrInvalid`.
 

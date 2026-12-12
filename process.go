@@ -17,7 +17,7 @@ const (
 	// is reported as "".
 	MaxProcessDirBytes = 4096
 	// MaxProcessEvents and MaxProcessBytes bound the unacknowledged
-	// process log the host retains for one epoch. Bytes count each event's
+	// process log retained for one epoch. Bytes count each event's
 	// JSON encoding.
 	MaxProcessEvents = 4096
 	MaxProcessBytes  = 2 << 20
@@ -85,7 +85,7 @@ type ProcessEvent struct {
 	// Signal is the terminating signal, or 0 (exited).
 	Signal int `json:"signal,omitempty"`
 	// Dropped is how many events were lost before this one (dropped). It is
-	// exact when the host's retention overflowed. When the guest kernel's
+	// exact when the retained log overflowed. When the guest kernel's
 	// own event buffer overflowed the number is unknown and each such
 	// overflow counts as 1.
 	Dropped uint64 `json:"dropped,omitempty"`

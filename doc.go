@@ -27,11 +27,11 @@
 //
 // ObserveProcesses is the environment's process log: every program the
 // contained workload starts and how each process ends, in order, under the
-// same fence. The guest helper records it outside the workload and sends
-// each event as soon as it is taken, so the workload cannot see, alter or
-// suppress an event already recorded. The host retains events until the
-// caller acknowledges them; a full log counts what it cannot keep and
-// reports the count as one ProcessDropped event, never silently.
+// same fence. The guest helper records it outside the workload and keeps
+// the log in the guest across host reconnects. Callers must copy events
+// before acknowledging them. A full log reports a ProcessDropped count.
+// If recording stops, the retained prefix remains readable and further
+// reads at the end of that prefix return ErrUnavailable.
 //
 // A grant's environment can end without a revoke, when its machine stops
 // or its guest crashes. The host notices on its own, frees every resource the grant held, and fails every call on that occupancy
