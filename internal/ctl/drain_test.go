@@ -209,20 +209,37 @@ func TestRestartRefusedWhenRunningDaemonDoesNotAnswer(t *testing.T) {
 	}
 }
 
+type drainProgress func(string)
+
+func (progress drainProgress) Write(p []byte) (int, error) {
+	progress(string(p))
+	return len(p), nil
+}
+
 // Drain waits for the last grant, after which a restart needs no --force.
 func TestDrainWaitsThenRestartProceeds(t *testing.T) {
 	t.Parallel()
 	opts := bootstrappedWithFixture(t, t.TempDir())
 	host := liveDaemon(t, opts)
 	first, second := occupy(t, host, "first"), occupy(t, host, "second")
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		_ = first.Revoke(context.Background())
-		time.Sleep(50 * time.Millisecond)
-		_ = second.Revoke(context.Background())
-	}()
+	// A poll can legitimately miss a short-lived intermediate count.
+	// Retire each grant only once Drain reports the preceding state.
+	progress := drainProgress(func(line string) {
+		var env execenv.Env
+		switch line {
+		case "state=draining grants=2\n":
+			env = first
+		case "state=draining grants=1\n":
+			env = second
+		default:
+			return
+		}
+		if err := env.Revoke(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
 	var out bytes.Buffer
-	if err := Drain(opts, 5*time.Second, &out); err != nil {
+	if err := Drain(opts, 5*time.Second, io.MultiWriter(&out, progress)); err != nil {
 		t.Fatalf("Drain() error = %v", err)
 	}
 	for _, want := range []string{"state=draining grants=2", "state=draining grants=1", "state=drained grants=0"} {
