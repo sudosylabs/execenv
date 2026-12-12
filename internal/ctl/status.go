@@ -3,7 +3,6 @@ package ctl
 import (
 	"fmt"
 	"io"
-	"os/exec"
 
 	"github.com/sudosylabs/execenv"
 )
@@ -31,9 +30,8 @@ func Status(opts Options, stdout io.Writer) error {
 		}
 		fmt.Fprintf(stdout, "cgroup_v2=%s\n", cgroups)
 		mkfs := "missing"
-		if doc.Mkfs != "" && executable(doc.Mkfs) {
-			mkfs = "ok"
-		} else if _, err := exec.LookPath(mkfsName); err == nil {
+		opts.Mkfs = doc.Mkfs
+		if _, err := findMkfs(opts); err == nil {
 			mkfs = "ok"
 		}
 		fmt.Fprintf(stdout, "mkfs=%s\n", mkfs)
@@ -53,10 +51,8 @@ func stampRelease() string {
 }
 
 func unitState(opts Options) string {
-	if _, err := exec.LookPath("systemctl"); err == nil {
-		if err := exec.Command("systemctl", "is-active", "--quiet", unitName).Run(); err == nil {
-			return "active"
-		}
+	if opts.unitActive() {
+		return "active"
 	}
 	if fileExists(opts.unitPath()) {
 		return "inactive"

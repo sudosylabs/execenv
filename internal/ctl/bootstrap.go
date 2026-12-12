@@ -2,6 +2,7 @@ package ctl
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -96,6 +98,9 @@ func (o Options) resolved() Options {
 	}
 	if out.State == "" {
 		out.State = defaultState
+		if doc, err := loadHost(out.configPath()); err == nil && doc.WorkDir != "" {
+			out.State = filepath.Dir(doc.WorkDir)
+		}
 	}
 	if out.Device == "" {
 		out.Device = defaultDevice
@@ -128,11 +133,30 @@ func (o Options) execenvPath() string {
 // It does not occupy grants and does not fetch catalog disks. A host with a
 // missing isolation device fails closed; there is no weaker fallback.
 func Bootstrap(opts Options, stdout io.Writer) error {
+	requestedState := opts.State
+	existing, err := loadHost(filepath.Join(cmp.Or(opts.Sysconf, defaultSysconf), hostConfigName))
+	first := errors.Is(err, os.ErrNotExist)
+	if err != nil && !first {
+		return err
+	}
+	opts.Listen = cmp.Or(opts.Listen, existing.Listen)
+	opts.Device = cmp.Or(opts.Device, existing.Device)
+	opts.Mkfs = cmp.Or(opts.Mkfs, existing.Mkfs)
 	opts = opts.resolved()
+	if requestedState != "" && existing.WorkDir != "" && filepath.Clean(existing.WorkDir) != opts.workDir() {
+		return wrap("bootstrap", errors.New("changing --state requires draining and stopping the daemon, migrating its state and updating work_dir and operator_socket offline"))
+	}
+	if existing.Security == securityTLS && (!fileExists(existing.TLSCert) || !fileExists(existing.TLSKey)) {
+		return wrap("bootstrap", errors.New("restore the existing TLS certificate and key before bootstrapping"))
+	}
 	if err := opts.checkDevice(opts.Device); err != nil {
 		return fmt.Errorf("isolation device %s is not usable; this host cannot occupy grants (no container fallback): %w", opts.Device, err)
 	}
 	if err := opts.checkCgroups(); err != nil {
+		return err
+	}
+	mkfs, err := findMkfs(opts)
+	if err != nil {
 		return err
 	}
 	lock, err := opts.lockConfig()
@@ -140,14 +164,16 @@ func Bootstrap(opts Options, stdout io.Writer) error {
 		return wrap("bootstrap", fmt.Errorf("lock host configuration: %w", err))
 	}
 	defer lock.Close()
-	mkfs, err := findMkfs(opts)
-	if err != nil {
-		return err
+	// The preflight must not write even a lock file on an unsuitable host.
+	// Recheck the snapshot once only this manager can publish changes.
+	current, err := loadHost(opts.configPath())
+	if !reflect.DeepEqual(current, existing) || (err != nil && !(first && errors.Is(err, os.ErrNotExist))) {
+		return wrap("bootstrap", errors.New("configuration changed during preflight, retry bootstrap"))
 	}
 	if err := os.MkdirAll(opts.binDir(), 0o755); err != nil {
 		return wrap("bootstrap", err)
 	}
-	if err := os.MkdirAll(opts.workDir(), 0o700); err != nil {
+	if err := os.MkdirAll(cmp.Or(existing.WorkDir, opts.workDir()), 0o700); err != nil {
 		return wrap("bootstrap", err)
 	}
 	if err := os.MkdirAll(opts.Sysconf, 0o755); err != nil {
@@ -155,11 +181,6 @@ func Bootstrap(opts Options, stdout io.Writer) error {
 	}
 	if err := os.MkdirAll(opts.unitDir(), 0o755); err != nil {
 		return wrap("bootstrap", err)
-	}
-	existing, err := loadHost(opts.configPath())
-	first := errors.Is(err, os.ErrNotExist)
-	if err != nil && !first {
-		return err
 	}
 	pair, err := opts.prepareRuntime(existing.Runtime, existing.Supervisor)
 	if err != nil {
@@ -190,7 +211,7 @@ func Bootstrap(opts Options, stdout io.Writer) error {
 	if err := installExecenv(opts); err != nil {
 		return err
 	}
-	if err := writeHostConfig(opts, mkfs, pair); err != nil {
+	if err := writeHostConfig(opts, mkfs, pair, existing, first); err != nil {
 		return err
 	}
 	rollbackActivation := func(err error) error {
@@ -233,17 +254,12 @@ func Bootstrap(opts Options, stdout io.Writer) error {
 
 // findMkfs locates the ext4 formatter every grant's workspace disk needs.
 func findMkfs(opts Options) (string, error) {
-	if opts.Mkfs != "" {
-		if executable(opts.Mkfs) {
-			return opts.Mkfs, nil
-		}
-		return "", fmt.Errorf("%s is not executable; workspace disks need %s (e2fsprogs)", opts.Mkfs, mkfsName)
-	}
-	found, err := exec.LookPath(mkfsName)
+	name := cmp.Or(opts.Mkfs, mkfsName)
+	found, err := exec.LookPath(name)
 	if err != nil {
-		return "", fmt.Errorf("%s is missing; workspace disks need it (install e2fsprogs)", mkfsName)
+		return "", fmt.Errorf("%s is missing or not executable; workspace disks need %s (install e2fsprogs)", name, mkfsName)
 	}
-	return found, nil
+	return filepath.Abs(found)
 }
 
 func installExecenv(opts Options) error {
@@ -295,12 +311,7 @@ func executable(path string) bool {
 	return info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
 }
 
-func writeHostConfig(opts Options, mkfs string, pair runtimePair) error {
-	existing, err := loadHost(opts.configPath())
-	first := errors.Is(err, os.ErrNotExist)
-	if err != nil && !first {
-		return err
-	}
+func writeHostConfig(opts Options, mkfs string, pair runtimePair, existing daemon.Config, first bool) error {
 	token := existing.Token
 	if first {
 		var buf [32]byte
@@ -313,13 +324,9 @@ func writeHostConfig(opts Options, mkfs string, pair runtimePair) error {
 	certPath := filepath.Join(opts.Sysconf, "tls.crt")
 	keyPath := filepath.Join(opts.Sysconf, "tls.key")
 	// Re-run must keep TLS files even if the operator passes --insecure.
-	if existing.TLSCert != "" && existing.TLSKey != "" && fileExists(existing.TLSCert) && fileExists(existing.TLSKey) {
-		certPath = existing.TLSCert
-		keyPath = existing.TLSKey
-		if err := ensureTLS(certPath, keyPath); err != nil {
-			return err
-		}
-	} else if opts.Insecure {
+	if existing.Security == securityTLS {
+		certPath, keyPath = existing.TLSCert, existing.TLSKey
+	} else if opts.Insecure || existing.Security == securityLocal {
 		security = securityLocal
 		certPath = ""
 		keyPath = ""
@@ -334,13 +341,13 @@ func writeHostConfig(opts Options, mkfs string, pair runtimePair) error {
 	doc.Security = security
 	doc.TLSCert = certPath
 	doc.TLSKey = keyPath
-	doc.WorkDir = opts.workDir()
+	doc.WorkDir = cmp.Or(existing.WorkDir, opts.workDir())
 	doc.Mkfs = mkfs
 	doc.Device = opts.Device
 	doc.Runtime = pair.runtime
 	doc.Supervisor = pair.supervisor
 	doc.Capacity = capacityFor(opts, existing.Capacity)
-	doc.OperatorSocket = opts.operatorSocket()
+	doc.OperatorSocket = cmp.Or(existing.OperatorSocket, opts.operatorSocket())
 	if doc.Adapter == "" {
 		doc.Adapter = adapterIsolated
 	}

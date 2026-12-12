@@ -44,6 +44,11 @@ func newRoot() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       execenv.Release,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			if !cmd.Flags().Changed("state") {
+				opts.State = ""
+			}
+		},
 	}
 	root.SetVersionTemplate(execenv.Stamp())
 	root.PersistentFlags().StringVar(&opts.Prefix, "prefix", opts.Prefix, "install prefix for binaries")
@@ -69,6 +74,9 @@ func newBootstrap(opts *ctl.Options) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg := *opts
+			if !cmd.Flags().Changed("device") {
+				cfg.Device = ""
+			}
 			if !cmd.Flags().Changed("listen") {
 				cfg.Listen = ""
 			}

@@ -513,3 +513,81 @@ func TestBootstrapFetchesVerifiedDaemon(t *testing.T) {
 		})
 	}
 }
+
+func TestBootstrapKeepsOperatorPathsAndBinding(t *testing.T) {
+	t.Parallel()
+	opts := testOpts(t, t.TempDir())
+	opts.Insecure = false
+	opts.Listen = "127.0.0.2:8444"
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := daemon.Load(opts.configPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.OperatorSocket = filepath.Join(opts.Sysconf, "management.sock")
+	before.WorkDir = filepath.Join(opts.State, "private-grants")
+	if err := daemon.Save(opts.configPath(), before); err != nil {
+		t.Fatal(err)
+	}
+	opts.Listen, opts.State, opts.Device, opts.Mkfs = "", "", "", ""
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, err := daemon.Load(opts.configPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Listen != after.Listen || before.WorkDir != after.WorkDir || before.OperatorSocket != after.OperatorSocket ||
+		before.Device != after.Device || before.Mkfs != after.Mkfs || before.Token != after.Token {
+		t.Error("bootstrap silently changed an existing host setting")
+	}
+	opts.Listen = "127.0.0.3:8444"
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	if doc, err := daemon.Load(opts.configPath()); err != nil || doc.Listen != opts.Listen {
+		t.Fatal("explicit listener change failed")
+	}
+	opts.State = t.TempDir()
+	if err := Bootstrap(opts, nil); err == nil || !strings.Contains(err.Error(), "offline") {
+		t.Fatalf("state change = %v", err)
+	}
+	opts.State = ""
+	if err := os.Remove(before.TLSKey); err != nil {
+		t.Fatal(err)
+	}
+	opts.Insecure = true
+	if err := Bootstrap(opts, nil); err == nil || fileExists(before.TLSKey) {
+		t.Fatal("bootstrap replaced missing TLS credentials")
+	}
+}
+
+func TestMkfsPreflightAndStatusUseConfiguredFormatter(t *testing.T) {
+	opts := testOpts(t, t.TempDir())
+	t.Setenv("PATH", opts.binDir())
+	opts.Mkfs = filepath.Join(opts.binDir(), "missing")
+	if err := Bootstrap(opts, nil); err == nil {
+		t.Fatal("bootstrap accepted a broken explicit formatter")
+	}
+	if _, err := os.Stat(opts.Sysconf); !os.IsNotExist(err) {
+		t.Fatal("preflight wrote a lock or config directory")
+	}
+	opts.Mkfs = mkfsName
+	if err := Bootstrap(opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := daemon.Load(opts.configPath())
+	if err != nil || doc.Mkfs != filepath.Join(opts.binDir(), mkfsName) {
+		t.Fatal("configured command was not resolved on PATH")
+	}
+	doc.Mkfs = filepath.Join(opts.binDir(), "missing")
+	if err := daemon.Save(opts.configPath(), doc); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Status(opts, &out); err != nil || !strings.Contains(out.String(), "mkfs=missing") {
+		t.Fatalf("status ignored a broken configured formatter: %v, %s", err, out.String())
+	}
+}
