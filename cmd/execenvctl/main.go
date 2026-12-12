@@ -55,6 +55,7 @@ func newRoot() *cobra.Command {
 	root.PersistentFlags().StringVar(&opts.Sysconf, "sysconf", opts.Sysconf, "directory for host.json and TLS files")
 	root.PersistentFlags().StringVar(&opts.State, "state", opts.State, "state directory for work and images")
 	root.PersistentFlags().StringVar(&opts.ReleaseURL, "release-url", "", "release asset base URL (or EXECENV_RELEASE_URL)")
+	root.PersistentFlags().StringVar(&opts.ManifestSHA256, "manifest-sha256", "", "independently verified SHA-256 of SHA256SUMS (or EXECENV_MANIFEST_SHA256)")
 	root.AddCommand(newBootstrap(&opts))
 	root.AddCommand(newInstall(&opts))
 	root.AddCommand(newList(&opts))

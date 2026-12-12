@@ -58,11 +58,7 @@ func installImage(opts Options, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	raw, err := fetchBytes(base + "/index.json")
-	if err != nil {
-		return "", err
-	}
-	idx, err := parseIndex(raw)
+	idx, err := opts.fetchIndex(base, nil)
 	if err != nil {
 		return "", err
 	}

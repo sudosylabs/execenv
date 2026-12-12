@@ -51,11 +51,7 @@ func availableIDs(opts Options) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := fetchBytes(base + "/index.json")
-	if err != nil {
-		return nil, err
-	}
-	idx, err := parseIndex(raw)
+	idx, err := opts.fetchIndex(base, nil)
 	if err != nil {
 		return nil, err
 	}

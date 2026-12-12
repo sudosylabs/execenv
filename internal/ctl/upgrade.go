@@ -1,7 +1,6 @@
 package ctl
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,8 +14,6 @@ import (
 	"github.com/sudosylabs/execenv/daemon"
 	"github.com/sudosylabs/execenv/isolated"
 )
-
-const checksumName = "SHA256SUMS"
 
 var upgradeNames = []string{execenvName, "execenvctl"}
 
@@ -42,11 +39,11 @@ func Upgrade(opts Options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	idxRaw, err := fetchBytes(base + "/index.json")
+	sums, err := opts.fetchChecksums(base)
 	if err != nil {
 		return err
 	}
-	idx, err := parseIndex(idxRaw)
+	idx, err := opts.fetchIndex(base, sums)
 	if err != nil {
 		return err
 	}
@@ -58,14 +55,6 @@ func Upgrade(opts Options, stdout io.Writer) error {
 		if _, err := idx.lookup(image.ID); err != nil {
 			return wrap("upgrade", fmt.Errorf("installed image %s missing from this release", image.ID))
 		}
-	}
-	sumsRaw, err := fetchBytes(base + "/" + checksumName)
-	if err != nil {
-		return err
-	}
-	sums, err := parseChecksums(sumsRaw)
-	if err != nil {
-		return err
 	}
 	stage, err := os.MkdirTemp(opts.binDir(), ".upgrade-")
 	if err != nil {
@@ -371,26 +360,6 @@ func restoreBinaries(items []stagedFile) error {
 		}
 	}
 	return err
-}
-
-func parseChecksums(raw []byte) (map[string]string, error) {
-	out := make(map[string]string)
-	sc := bufio.NewScanner(strings.NewReader(string(raw)))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 || len(fields[0]) != 64 {
-			return nil, wrap("upgrade", fmt.Errorf("invalid checksum file"))
-		}
-		out[filepath.Base(fields[1])] = fields[0]
-	}
-	if err := sc.Err(); err != nil {
-		return nil, wrap("upgrade", err)
-	}
-	return out, nil
 }
 
 func verifyChecksum(path, want string) error {

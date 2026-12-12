@@ -53,11 +53,12 @@ type Options struct {
 	Execenv  string
 	// Mkfs is the ext4 formatter for workspace disks. Empty looks it up on
 	// PATH.
-	Mkfs       string
-	NoStart    bool
-	NoFetch    bool
-	Insecure   bool
-	ReleaseURL string
+	Mkfs           string
+	NoStart        bool
+	NoFetch        bool
+	Insecure       bool
+	ReleaseURL     string
+	ManifestSHA256 string
 	// Reload, if set, replaces the systemd reload after catalog changes.
 	Reload func() error
 	// Force restarts a daemon whose grants do not survive a restart even
@@ -279,11 +280,7 @@ func installExecenv(opts Options) error {
 	if err != nil {
 		return err
 	}
-	sumsRaw, err := fetchBytes(base + "/" + checksumName)
-	if err != nil {
-		return err
-	}
-	sums, err := parseChecksums(sumsRaw)
+	sums, err := opts.fetchChecksums(base)
 	if err != nil {
 		return err
 	}
