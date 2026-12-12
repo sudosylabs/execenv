@@ -1,8 +1,7 @@
 // Package grants follows a host's grants for ListGrants, WaitGrant and
 // the watch streams. The host pokes the hub whenever a grant may have
 // changed; the hub compares snapshots and tells each watcher what changed.
-// A watcher holds at most one pending state per grant, so a slow one costs
-// no more than the grants themselves.
+// Watchers coalesce changes per epoch and disconnect on bounded backlog.
 package grants
 
 import (
@@ -36,11 +35,12 @@ type Hub struct {
 	pending atomic.Bool
 	running atomic.Bool
 
-	mu      sync.Mutex
-	last    map[execenv.ID]execenv.GrantInfo
-	cap     execenv.HostCapacity
-	subs    map[*sub]struct{}
-	ticking chan struct{}
+	mu       sync.Mutex
+	last     map[execenv.ID]execenv.GrantInfo
+	terminal map[epochKey]execenv.ProjectionFence
+	cap      execenv.HostCapacity
+	subs     map[*sub]struct{}
+	ticking  chan struct{}
 }
 
 // New is a hub over snap.
@@ -85,6 +85,17 @@ func (h *Hub) tick(stop <-chan struct{}) {
 	}
 }
 
+// Terminal records the revision that is about to remove an epoch. A
+// concurrent snapshot can still contain that epoch until stop publishes.
+func (h *Hub) Terminal(f execenv.ProjectionFence) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.terminal == nil {
+		h.terminal = make(map[epochKey]execenv.ProjectionFence)
+	}
+	h.terminal[epochKey{f.ExecutionGrantID, f.EnvironmentEpoch}] = f
+}
+
 // compare takes a snapshot and tells every watcher what differs from the
 // last one.
 func (h *Hub) compare() {
@@ -98,17 +109,24 @@ func (h *Hub) compare() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var changed []execenv.GrantInfo
+	for id, old := range h.last {
+		if current, ok := seen[id]; !ok || current.Epoch != old.Epoch {
+			old.State = execenv.GrantRevoked
+			if f, ok := h.terminal[epochKey{id, old.Epoch}]; ok {
+				old.FenceRevision = f.FenceRevision
+			}
+			h.last[id] = old
+			changed = append(changed, old)
+		}
+	}
+	for id, f := range h.terminal {
+		if g, ok := seen[id.id]; !ok || g.Epoch != f.EnvironmentEpoch {
+			delete(h.terminal, id)
+		}
+	}
 	for id, g := range seen {
 		if old, ok := h.last[id]; !ok || !same(old, g) {
 			changed = append(changed, g)
-		}
-	}
-	for id, old := range h.last {
-		if _, ok := seen[id]; !ok {
-			// Gone from the host: revoked, unless it was lost and the
-			// revoke of a lost grant is what removed it.
-			old.State = execenv.GrantRevoked
-			changed = append(changed, old)
 		}
 	}
 	previous := h.last
@@ -204,7 +222,7 @@ func (h *Hub) WatchHost() execenv.HostWatch {
 
 // subscribe adds a watcher; the caller holds h.mu.
 func (h *Hub) subscribe(only *execenv.ID, epoch string) *sub {
-	s := &sub{hub: h, only: only, epoch: epoch, pending: map[execenv.ID]execenv.GrantInfo{}}
+	s := &sub{hub: h, only: only, epoch: epoch, pending: map[epochKey]execenv.GrantInfo{}}
 	s.cond = sync.NewCond(&s.mu)
 	h.subs[s] = struct{}{}
 	if h.ticking == nil {
@@ -230,6 +248,13 @@ func (h *Hub) unsubscribe(s *sub) {
 	s.end(execenv.ErrClosed)
 }
 
+const maxPending = 4096
+
+type epochKey struct {
+	id    execenv.ID
+	epoch string
+}
+
 // sub is one watcher's pending changes: the latest state of each grant
 // that changed, in the order they first changed, and the capacity.
 type sub struct {
@@ -239,8 +264,8 @@ type sub struct {
 
 	mu      sync.Mutex
 	cond    *sync.Cond
-	order   []execenv.ID
-	pending map[execenv.ID]execenv.GrantInfo
+	order   []epochKey
+	pending map[epochKey]execenv.GrantInfo
 	cap     *execenv.HostCapacity
 	err     error
 }
@@ -251,10 +276,21 @@ func (s *sub) grant(g execenv.GrantInfo) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.pending[g.ID]; !ok {
-		s.order = append(s.order, g.ID)
+	if s.err != nil {
+		return
 	}
-	s.pending[g.ID] = copyGrant(g)
+	key := epochKey{g.ID, g.Epoch}
+	if _, ok := s.pending[key]; !ok {
+		if len(s.pending) >= maxPending {
+			s.pending, s.order, s.cap = nil, nil, nil
+			s.err = execenv.ErrLagged
+			s.hub.drop(s)
+			s.cond.Broadcast()
+			return
+		}
+		s.order = append(s.order, key)
+	}
+	s.pending[key] = copyGrant(g)
 	if s.only != nil && g.State == execenv.GrantRevoked {
 		s.err = io.EOF
 	}
@@ -267,6 +303,9 @@ func (s *sub) capacity(c execenv.HostCapacity) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.err != nil {
+		return
+	}
 	s.cap = &c
 	s.cond.Broadcast()
 }
