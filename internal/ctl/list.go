@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+
 	"strings"
 
 	"github.com/sudosylabs/execenv/daemon"
@@ -116,18 +116,17 @@ func Remove(opts Options, id string, stdout io.Writer) error {
 		kept = append(kept, img)
 	}
 	if dropped != nil {
+		if err := opts.adoptCatalog(doc); err != nil {
+			return err
+		}
 		next := doc
 		next.Images = kept
 		if err := opts.publishCatalog(doc, next, id); err != nil {
 			return wrap("remove", err)
 		}
-		for _, name := range []string{dropped.Rootfs, dropped.Kernel} {
-			if !imageFileInUse(kept, name) {
-				if err := removeFile(name); err != nil {
-					return err
-				}
-			}
-		}
+	}
+	if _, err := opts.reclaim(); err != nil {
+		return wrap("remove", err)
 	}
 	if stdout != nil {
 		fmt.Fprintf(stdout, "removed=%s\n", id)
@@ -143,19 +142,4 @@ func removeFile(path string) error {
 		return wrap("remove", err)
 	}
 	return nil
-}
-
-func imageFileInUse(images []daemon.Image, name string) bool {
-	info, err := os.Stat(name)
-	for _, img := range images {
-		for _, current := range []string{img.Kernel, img.Rootfs} {
-			if filepath.Clean(current) == filepath.Clean(name) {
-				return true
-			}
-			if candidate, statErr := os.Stat(current); err == nil && statErr == nil && os.SameFile(info, candidate) {
-				return true
-			}
-		}
-	}
-	return false
 }

@@ -7,6 +7,7 @@
 //	execenvctl status
 //	execenvctl upgrade
 //	execenvctl rollback
+//	execenvctl gc
 //	execenvctl drain [--timeout 15m]
 //	execenvctl undrain
 //
@@ -64,6 +65,10 @@ func newRoot() *cobra.Command {
 	root.AddCommand(newInstall(&opts))
 	root.AddCommand(newList(&opts))
 	root.AddCommand(newRemove(&opts))
+	root.AddCommand(&cobra.Command{
+		Use: "gc", Short: "Reclaim unused managed images and host releases", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return ctl.Collect(opts, cmd.OutOrStdout()) },
+	})
 	root.AddCommand(newStatus(&opts))
 	root.AddCommand(newUpgrade(&opts))
 	root.AddCommand(&cobra.Command{

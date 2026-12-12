@@ -37,7 +37,9 @@ func (o Options) releaseBase() (string, error) {
 	return resolveReleaseURL(o.ReleaseURL, os.Getenv(releaseURLEnv), execenv.Tag)
 }
 
-func fetchURL(url, dest string) error {
+func fetchURL(url, dest string) error { return fetchTo(url, dest, nil) }
+
+func fetchTo(url, dest string, budget *catalogBudget) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return wrap("fetch", err)
 	}
@@ -51,7 +53,7 @@ func fetchURL(url, dest string) error {
 		return wrap("fetch", err)
 	}
 	defer os.Remove(file.Name())
-	_, err = io.Copy(file, body)
+	_, err = io.Copy(catalogWriter{file, budget}, body)
 	if err == nil {
 		err = publishMode(file)
 	}

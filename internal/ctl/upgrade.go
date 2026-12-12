@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/sudosylabs/execenv/daemon"
+	"github.com/sudosylabs/execenv/internal/hostplatform"
 	"github.com/sudosylabs/execenv/isolated"
 )
 
@@ -59,6 +60,12 @@ func Upgrade(opts Options, stdout io.Writer) (result error) {
 	doc, err := loadHost(opts.configPath())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	opts.catalogBytes = doc.CatalogBytes
+	if doc.OperatorSocket != "" {
+		if _, err := opts.reclaim(); err != nil {
+			return err
+		}
 	}
 	for _, image := range doc.Images {
 		if _, err := idx.lookup(image.ID); err != nil {
@@ -248,27 +255,47 @@ func prepareCatalogImage(opts Options, base, kernelName string, entry IndexImage
 			_ = os.RemoveAll(stage)
 		}
 	}()
+	if err := opts.markDirectory(stage, hash); err != nil {
+		return daemon.Image{}, err
+	}
+	budget, err := availableCatalogBytes(dir, opts.catalogBytes)
+	if err != nil {
+		return daemon.Image{}, err
+	}
 	stagedKernel := filepath.Join(stage, "kernel")
 	stagedRootfs := filepath.Join(stage, "rootfs")
-	if err := entry.fetchRootfs(base, stagedRootfs); err != nil {
+	if err := entry.fetchRootfs(base, stagedRootfs, budget); err != nil {
 		return daemon.Image{}, err
 	}
 	// A local kernel is safe to reuse only if it verifies with this rootfs.
 	if len(installed) != 0 && catalogAssetReady(installed[0].Kernel) {
 		kernel := installed[0].Kernel
 		if got, err := isolated.Digest(kernel, stagedRootfs); err == nil && got == hash {
-			_ = os.Link(kernel, stagedKernel)
+			if stat, err := os.Stat(kernel); err == nil {
+				if stat.Size() > budget.remaining {
+					return daemon.Image{}, errCatalogFull
+				}
+				if os.Link(kernel, stagedKernel) == nil {
+					budget.remaining -= stat.Size()
+				}
+			}
 		}
 	}
 	if !fileExists(stagedKernel) {
-		if err := fetchURL(base+"/"+url.PathEscape(filepath.Base(kernelName)), stagedKernel); err != nil {
+		if err := fetchTo(base+"/"+url.PathEscape(filepath.Base(kernelName)), stagedKernel, budget); err != nil {
 			return daemon.Image{}, err
 		}
 	}
 	if sum, err := isolated.Digest(stagedKernel, stagedRootfs); err != nil || sum != hash {
 		return daemon.Image{}, fmt.Errorf("catalog hash does not match kernel+rootfs on disk")
 	}
+	if !catalogAssetReady(stagedKernel) || !catalogAssetReady(stagedRootfs) {
+		return daemon.Image{}, errors.New("staged catalog permissions invalid")
+	}
 	if err := os.Chmod(stage, 0o755); err != nil {
+		return daemon.Image{}, err
+	}
+	if err := hostplatform.SyncDir(stage); err != nil {
 		return daemon.Image{}, err
 	}
 	if err := os.Rename(stage, dest); err != nil {
@@ -282,6 +309,12 @@ func prepareCatalogImage(opts Options, base, kernelName string, entry IndexImage
 		// Publish a separate replacement and update the reference last.
 		image.Kernel, image.Rootfs = stagedKernel, stagedRootfs
 		keep = true
+	}
+	if err := hostplatform.SyncDir(dir); err != nil {
+		return daemon.Image{}, err
+	}
+	if err := hostplatform.SyncDir(opts.State); err != nil {
+		return daemon.Image{}, err
 	}
 	return image, nil
 }

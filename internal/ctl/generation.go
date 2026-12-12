@@ -54,7 +54,14 @@ func (o Options) newRelease() (string, error) {
 			return "", err
 		}
 	}
-	return os.MkdirTemp(root, "release-")
+	dir, err := os.MkdirTemp(root, "release-")
+	if err != nil {
+		return "", err
+	}
+	if err := o.markDirectory(dir, ""); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 func syncRelease(path string, doc daemon.Config) error {
@@ -213,7 +220,11 @@ func (m *maintenance) activate() error {
 			return err
 		}
 	}
-	return m.finish()
+	if err := m.finish(); err != nil {
+		return err
+	}
+	_, err := o.reclaim()
+	return err
 }
 
 func (m *maintenance) publish(next, previous string) error {

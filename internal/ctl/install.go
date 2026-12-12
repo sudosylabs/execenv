@@ -40,6 +40,10 @@ func Install(opts Options, id string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	opts.catalogBytes = doc.CatalogBytes
+	if _, err := opts.reclaim(); err != nil {
+		return err
+	}
 	base, err := opts.releaseBase()
 	if err != nil {
 		return err
@@ -60,6 +64,9 @@ func Install(opts Options, id string, stdout io.Writer) error {
 	next.Images = append([]daemon.Image(nil), doc.Images...)
 	upsertImage(&next, image)
 	if err := opts.publishCatalog(doc, next, ""); err != nil {
+		return wrap("install", err)
+	}
+	if _, err := opts.reclaim(); err != nil {
 		return wrap("install", err)
 	}
 	if stdout != nil {

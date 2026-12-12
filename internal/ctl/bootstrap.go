@@ -69,6 +69,7 @@ type Options struct {
 	UnitActive   func() bool
 	checkDevice  func(string) error
 	checkCgroups func() error
+	catalogBytes int64
 	readyTimeout time.Duration
 	afterPublish func(string) error
 }

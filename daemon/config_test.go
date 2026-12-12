@@ -415,3 +415,23 @@ func TestLoadJailUIDBase(t *testing.T) {
 		}
 	}
 }
+
+func TestConfiguredArtifactBudgets(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeConfig(t, `{
+        "listen":"127.0.0.1:0","token":"secret","security":"insecure_local","adapter":"isolated",
+        "capacity":{"cpu_millis":2000,"memory_bytes":1073741824,"disk_bytes":4294967296},
+        "snapshot_bytes":456,"catalog_bytes":123
+    }`))
+	if err != nil || cfg.CatalogBytes != 123 || cfg.isolatedConfig().SnapshotBytes != 456 {
+		t.Fatalf("budget loading: %v", err)
+	}
+	cfg.CatalogBytes = -1
+	if err := cfg.validate(); err == nil {
+		t.Error("accepted a negative catalog budget")
+	}
+	cfg.CatalogBytes, cfg.SnapshotBytes = 0, -1
+	if err := cfg.validate(); err == nil {
+		t.Error("accepted a negative snapshot budget")
+	}
+}

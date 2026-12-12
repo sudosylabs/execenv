@@ -71,6 +71,9 @@ type Config struct {
 	Shapes             []isolated.Shape `json:"shapes,omitempty"`
 	SeedStagingBytes   int64            `json:"seed_staging_bytes,omitempty"`
 	SeedStagingEntries int64            `json:"seed_staging_entries,omitempty"`
+	// SnapshotBytes and CatalogBytes bound staging plus retained files.
+	SnapshotBytes int64 `json:"snapshot_bytes,omitempty"`
+	CatalogBytes  int64 `json:"catalog_bytes,omitempty"`
 	// Capacity is what the host gives its grants in all. Every grant
 	// reserves its whole size from it. CPUOvercommit multiplies the CPU
 	// total (1 when unset); memory and disk are never overcommitted.
@@ -266,7 +269,7 @@ func (cfg *Config) validate() error {
 			}
 		}
 	}
-	if cfg.SeedStagingBytes < 0 || cfg.SeedStagingEntries < 0 {
+	if cfg.SeedStagingBytes < 0 || cfg.SeedStagingEntries < 0 || cfg.SnapshotBytes < 0 || cfg.CatalogBytes < 0 {
 		return execenv.Error("config", execenv.ErrInvalid)
 	}
 	if cfg.CPUOvercommit < 0 {

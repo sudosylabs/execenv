@@ -37,6 +37,9 @@ func Run(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if dev, ok := inner.(*memory.Host); ok {
+		defer dev.Close()
+	}
 	return serveListener(ctx, ln, inner, cfg, logger)
 }
 
@@ -212,6 +215,7 @@ func (cfg Config) isolatedConfig() isolated.Config {
 		})
 	}
 	return isolated.Config{
+		SnapshotBytes:      cfg.SnapshotBytes,
 		SeedStagingBytes:   cfg.SeedStagingBytes,
 		SeedStagingEntries: cfg.SeedStagingEntries,
 		Images:             images,

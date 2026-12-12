@@ -77,9 +77,9 @@ func (idx Index) lookup(id string) (IndexImage, error) {
 	return IndexImage{}, wrap("catalog", fmt.Errorf("%w: %s", execenv.ErrUnknownImage, id))
 }
 
-func (img IndexImage) fetchRootfs(base, dest string) (result error) {
+func (img IndexImage) fetchRootfs(base, dest string, budget *catalogBudget) (result error) {
 	if len(img.Parts) == 0 {
-		return fetchURL(base+"/"+url.PathEscape(filepath.Base(img.Rootfs)), dest)
+		return fetchTo(base+"/"+url.PathEscape(filepath.Base(img.Rootfs)), dest, budget)
 	}
 	out, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -87,7 +87,7 @@ func (img IndexImage) fetchRootfs(base, dest string) (result error) {
 	}
 	defer func() { result = errors.Join(result, out.Close()) }()
 	for i, part := range img.Parts {
-		if err := appendPart(base, out, part); err != nil {
+		if err := appendPart(base, catalogWriter{out, budget}, part); err != nil {
 			return fmt.Errorf("catalog part %d: %w", i+1, err)
 		}
 	}
