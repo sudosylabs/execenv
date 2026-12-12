@@ -141,12 +141,24 @@ func CaptureForApply(home string, previous *Snapshot, observe Observe, protected
 // The in-memory indexes are rebuilt from the previous snapshot. A path
 // whose parent previous does not hold, or "." itself, is a whole walk.
 func CaptureDirty(home string, previous *Snapshot, observe Observe, paths []string) (*Snapshot, error) {
+	return CaptureDirtyForApply(home, previous, observe, paths, nil)
+}
+
+// CaptureDirtyForApply also visits every protected subtree, including when
+// the watcher reported nothing. Do not trust cached hashes at those paths.
+func CaptureDirtyForApply(home string, previous *Snapshot, observe Observe, paths []string, protected tree.Roots) (*Snapshot, error) {
 	if previous == nil {
-		return Capture(home, previous, observe)
+		return CaptureForApply(home, previous, observe, protected)
+	}
+	if len(protected) > 0 {
+		paths = slices.Clone(paths)
+		for name := range protected {
+			paths = append(paths, name)
+		}
 	}
 	roots, whole := dirtyRoots(paths)
 	if whole {
-		return Capture(home, previous, observe)
+		return CaptureForApply(home, previous, observe, protected)
 	}
 	nodes := make(map[string]Node, len(previous.Nodes))
 	affected := make(tree.Roots, len(roots))
@@ -161,7 +173,7 @@ func CaptureDirty(home string, previous *Snapshot, observe Observe, paths []stri
 			if node, ok := nodes[parent]; !ok || node.Kind != execenv.ProjectionDirectory {
 				// A path under a directory it does not hold: the events
 				// that would explain it are not here.
-				return Capture(home, previous, observe)
+				return CaptureForApply(home, previous, observe, protected)
 			}
 		}
 	}
@@ -170,6 +182,7 @@ func CaptureDirty(home string, previous *Snapshot, observe Observe, paths []stri
 		return nil, err
 	}
 	defer c.root.Close()
+	c.protected = protected
 	for _, r := range roots {
 		info, err := c.root.Lstat(r)
 		if errors.Is(err, fs.ErrNotExist) {

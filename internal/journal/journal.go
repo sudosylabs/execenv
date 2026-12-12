@@ -418,13 +418,13 @@ func (j *Journal) catchUp(protected tree.Roots) error {
 	if j.log.IsLagged() {
 		return execenv.ErrLagged
 	}
-	whole := protected != nil || j.unsettled || j.watcher == nil || time.Since(j.walked) >= WalkInterval
+	whole := j.unsettled || j.watcher == nil || time.Since(j.walked) >= WalkInterval
 	var taken Changes
 	if j.watcher != nil {
 		taken = j.watcher.Take()
 		whole = whole || taken.All || j.ignoreChanged(taken.Paths)
 	}
-	if !whole && len(taken.Paths) == 0 {
+	if !whole && len(taken.Paths) == 0 && len(protected) == 0 {
 		return nil
 	}
 	if err := j.observeCaptured(taken.Paths, whole, taken.Writers, protected); err != nil {
@@ -492,7 +492,7 @@ func (j *Journal) observeCaptured(dirty []string, whole bool, writers map[string
 	if whole {
 		next, err = guesttree.CaptureForApply(j.home, j.snapshot, j.observePolicy(), protected)
 	} else {
-		next, err = guesttree.CaptureDirty(j.home, j.snapshot, j.observePolicy(), dirty)
+		next, err = guesttree.CaptureDirtyForApply(j.home, j.snapshot, j.observePolicy(), dirty, protected)
 	}
 	if err != nil {
 		j.log.Lagged()
