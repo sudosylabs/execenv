@@ -1124,6 +1124,8 @@ gives in all and what a grant gets by default:
 | `grant_defaults` | 1000 millis, 512 MiB, 2 GiB | a grant's size where its Spec leaves one unset |
 | `grant_max` | the capacity | the most one grant may ask for |
 | `mkfs` | `mkfs.ext4` on `PATH` | formatter for workspace disks |
+| `catalog_bytes` | 64 GiB | logical catalog storage, including staging and retained generations |
+| `snapshot_bytes` | 16 GiB | retained and staged snapshots and templates |
 | `jail_uid_base` | 2000000000 | first of 65536 host uids reserved for jailed microVM monitors |
 
 A grant's machine gets enough virtual CPUs for its `cpu_millis`; its cgroup
@@ -1203,6 +1205,9 @@ and suspended grants needs `CONFIG_VMGENID`. CI checks a guest kernel's
 ### Install the operator tool
 
 Download `execenvctl` from the **same tag** your application pinned.
+Verify its release evidence before running the installer. These commands
+apply to a fresh host. For an existing installation, use a standalone
+copy of the new manager as described under [Upgrade](#upgrade).
 
 ```sh
 curl -fsSL -o execenvctl \
@@ -1213,7 +1218,10 @@ execenvctl --version
 ```
 
 You should see `version=1.2.3` and `tag=v1.2.3`. Do not use a moving
-`latest` URL.
+`latest` URL. See [host operations](docs/operations.md) for independent
+release verification. Supply the verified digest of `SHA256SUMS` via
+`--manifest-sha256` or `EXECENV_MANIFEST_SHA256` to authenticate the
+downloaded manifest and catalog index.
 
 ### Bootstrap
 
@@ -1235,20 +1243,22 @@ Defaults:
 | `--device` | `/dev/kvm` |
 | `--mkfs` | `mkfs.ext4` on `PATH` |
 
-What bootstrap does, in order:
+Bootstrap performs the following checks and installation steps.
 
-1. Opens the isolation device. If that fails, it stops and writes
-   nothing. The error says the device is missing or not usable, and that
-   there is no container fallback.
-2. Finds `mkfs.ext4`, or stops and writes nothing.
-3. Creates the bin, state, and config directories.
-4. Installs the `execenv` daemon binary (from this tag, or `--execenv`
-   for an air-gapped file).
-5. Verifies an existing runtime and supervisor pair or downloads the pinned
+1. Check the isolation device and cgroup support. Failure stops the
+   installation before it writes to the filesystem.
+2. Resolve the configured formatter. A broken explicit path fails even
+   if another `mkfs.ext4` is available on `PATH`. This check precedes
+   directory and lock creation.
+3. Create the bin, state and configuration directories.
+4. Verify an existing runtime and supervisor pair or download the pinned
    Firecracker and jailer. A managed pair is staged together and verified
-   against the upstream release digest before the configuration selects it.
-6. Writes Host configuration and TLS files (see below).
-7. Writes `execenv.service` and enables it (unless `--no-start`).
+   against the embedded release digests.
+5. Install the daemon from this tag or a local `--execenv` file.
+6. Write Host configuration and TLS files.
+7. Write `execenv.service`. With systemd, enable and start it unless
+   `--no-start` was supplied. Wait for a newly started daemon to
+   acknowledge initialization through its operator socket.
 
 The catalog is still empty. The host cannot occupy grants until you
 install at least one Image.
@@ -1256,11 +1266,14 @@ install at least one Image.
 ```sh
 sudo execenvctl status
 # device=ok
+# cgroup_v2=ok
 # mkfs=ok
+# runtime=executable
+# supervisor=executable
 # unit=active
 # drain=serving
 # grants=0
-# installed=
+# installed=none
 # release=v1.2.3
 ```
 
@@ -1276,9 +1289,11 @@ matching runtime and supervisor pair. For a release mirror, pass
 `--release-url` or set `EXECENV_RELEASE_URL`. Reserve `--insecure` for
 loopback labs.
 
-Re-running bootstrap preserves the existing token, client CA and TLS files.
-A host configured to require client certificates keeps that mode.
-Install catalog disks with `execenvctl install`.
+A rerun retains omitted listen address, device, formatter, work directory,
+operator socket and capacity. It preserves the token, client CA, TLS
+files and certificate-only authentication. Restore missing TLS files
+before rerunning. Moving an existing state directory requires a drained
+offline migration. See [host operations](docs/operations.md).
 
 ### Certificates and the token
 
@@ -1367,6 +1382,11 @@ sudo execenvctl remove python   # does not touch the token
 
 Until an id is installed, `Ensure` of that id is `ErrUnknownImage`.
 
+The manager publishes verified files with mode `0644` even with a
+restrictive creation mask. It retains images needed by saved grants,
+templates or rollback. Run `sudo execenvctl gc` to reclaim unused managed
+generations after references expire. See the [storage policy](docs/operations.md#storage).
+
 ### Drain the host
 
 `install` and `remove` restart a running daemon, which can adopt compatible
@@ -1392,17 +1412,17 @@ at once. To cancel a drain without restarting:
 sudo execenvctl undrain
 ```
 
-A daemon whose grants would not survive a restart (the in-memory adapter)
-is not restarted while it holds any; `--force` restarts it anyway and
-destroys them. A running unit whose daemon does not answer is refused too,
-since then nothing can say what it holds.
+On catalog changes, `--force` can destroy live grants on the in-memory
+adapter. Release changes always require an empty host. An unresponsive
+running daemon blocks maintenance.
 
 execenvctl reaches the daemon on a Unix socket, `operator_socket` in Host
 configuration (bootstrap writes `/var/lib/execenv/operator.sock`, mode
-`0600`). It carries only drain requests, the live grant count and the
-images those grants run from, never grant operations, so grant callers on
-the network cannot take the host out of service. Drain state is not saved:
-every daemon start begins serving.
+`0600`). It carries local admission requests, grant counts, image IDs and
+startup acknowledgements. Network grant callers cannot control it.
+Maintenance owns admission through activation. A managed update preserves
+an earlier manual drain. A standalone restart outside maintenance starts
+serving again.
 
 ### Give the application what it needs
 
@@ -1416,31 +1436,41 @@ entirely the application’s job.
 
 ### Upgrade
 
-Install a newer `execenvctl` for the target tag, then:
+Keep a verified copy of the target manager outside the installed binary
+directory. For the first upgrade of a flat installation, drain and stop
+the old service, upgrade offline, then start it and verify readiness.
+Follow the [migration and recovery procedure](docs/operations.md).
+
+On subsequent upgrades of an active managed host, use the standalone
+manager. Run each step after the previous one succeeds.
 
 ```sh
-sudo execenvctl drain
-sudo execenvctl upgrade
+sudo ./execenvctl drain
+sudo ./execenvctl upgrade
+sudo ./execenvctl status
+sudo ./execenvctl undrain
 ```
 
-Upgrade verifies both binaries and every installed catalog ID from the
-target tag before publishing replacements, then restarts the daemon. The
-daemon must have no live grants, including suspended grants, because a
-release can change the guest protocol or the boot artifacts needed for
-restore. A failed restart leaves an upgrade pending. Re-run upgrade to
-retry the restart.
-Token, TLS files, listen address, capacity, and allowlist stay.
-If an installed id is missing from the new index, upgrade fails before
-binaries move. When everything already matches: `upgraded=already current`.
+Upgrade stages both binaries and all installed catalog IDs. One durable
+selector publishes the release with its host configuration. The manager
+retains a previous release for `rollback`. A missing installed ID stops
+publication. The token, TLS files, listen address, capacity and allowlist
+stay. The daemon must have no live or suspended grants.
+
+An active service has 90 seconds to acknowledge startup of the selected
+generation after a successful restart command. A failure keeps the
+operation pending. Run `sudo ./execenvctl upgrade` again to recover
+from local files, or use `sudo ./execenvctl rollback` on an empty host.
+An offline upgrade leaves the service stopped and requires a separate
+readiness check after starting it.
 
 Managed installations use Firecracker and jailer 1.17.0. Before changing
 the pair, let running grants finish and thaw any grants suspended with
 the old runtime while it can still load their saved state. Revoke each
 grant after you have recovered any needed output or workspace changes.
-Then run `execenvctl drain` followed by `execenvctl upgrade`. The old
-runtime continues to run any monitors it already started. Restart the
-drained daemon to activate the selected pair. Reusable templates are
-rebuilt for the new runtime.
+Then follow the upgrade procedure above. The old runtime continues
+to run any monitors it already started. Reusable templates are rebuilt
+for the new runtime.
 
 For an externally managed pair, run `firecracker --version` and
 `jailer --version` using the executable paths in Host configuration.
@@ -1448,7 +1478,7 @@ Both must report the same stable version, at least 1.16.2. Drain the
 host before replacing the pair through your package manager and restarting
 the daemon. See the [Firecracker advisory](https://github.com/firecracker-microvm/firecracker/security/advisories/GHSA-48ww-rqpp-2mgm).
 
-The updated daemon requires guest protocol 6. Upgrade installed images
+The updated daemon requires guest protocol 7. Upgrade installed images
 from the same release as the daemon, or rebuild locally managed images
 with its guest helper. Remote protocol 4 remains supported.
 
