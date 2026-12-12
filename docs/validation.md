@@ -57,11 +57,16 @@ this test host. Use a freshly built image containing the matching guest
 helper, a shell, `cat`, `head`, `sleep` and `wget`. Set
 `EXECENV_FIXTURE_KERNEL` and `EXECENV_FIXTURE_ROOTFS` to the intended
 artifacts. The tests exercise actual host networking and guest lifecycle
-operations. Run the suites serially.
+operations. Run the suites serially. Populate the Go toolchain and
+module cache beforehand. The isolation and network targets use private
+network and mount namespaces and verify the host forwarding setting
+afterwards. The process event fixtures require a C compiler and a host
+kernel with process events enabled.
 
 ```sh
 make isolation
 make network
+make process-events
 make certify
 ```
 

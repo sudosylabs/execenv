@@ -1,6 +1,6 @@
 SHELL := /bin/sh
 
-.PHONY: check test test-race vet generate generated build bake isolation network certify
+.PHONY: check test test-race vet generate generated build bake isolation network process-events certify
 
 PKG := github.com/sudosylabs/execenv
 # buf compiles proto/ into internal/gen. It runs from its module so building
@@ -47,11 +47,18 @@ vet:
 # guest-side proofs are in isolated/network_live_linux_test.go (root) and
 # TestLiveAllowlistDeniesFromGuest (isolation hardware).
 isolation:
-	EXECENV_ISOLATION=1 go test -p 1 -tags=isolation -count=1 ./isolated ./daemon
+	@test "$$(uname -s)" = Linux || (echo "isolation is linux-only" >&2; exit 2)
+	@test -n "$$EXECENV_FIXTURE_KERNEL" && test -n "$$EXECENV_FIXTURE_ROOTFS" || (echo "set the fixture kernel and rootfs paths" >&2; exit 2)
+	EXECENV_ISOLATION=1 sh scripts/test-in-netns go test -p 1 -tags=isolation -count=1 ./isolated ./daemon
 
 # Guest-side allowlist proof. Needs root and ip/iptables. Not part of check.
 network:
-	EXECENV_NETWORK=1 unshare --mount --net -- sh -ec 'ip link set lo up; go test -tags=network -count=1 ./isolated -run "^TestDeniedDestinationUnreachableFromGuestSide$$"'
+	EXECENV_NETWORK=1 sh scripts/test-in-netns go test -tags=network -count=1 ./isolated -run '^TestDeniedDestinationUnreachableFromGuestSide$$'
+
+# The host kernel must provide process events, a unified hierarchy and cc.
+process-events:
+	@test "$$(uname -s)" = Linux || (echo "process-events is linux-only" >&2; exit 2)
+	EXECENV_PROCESS_EVENTS=1 go test -count=1 ./agent -run '^TestKernel(ProcessesRecordAChild|TracksExitOfLastThread)$$'
 
 # Certification path: a bootstrapped host through the daemon and remote
 # client. Requires fixture disks; missing paths fail instead of skip.

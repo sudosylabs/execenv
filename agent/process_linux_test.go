@@ -61,16 +61,19 @@ func TestParseProcMessages(t *testing.T) {
 // TestKernelProcessesRecordAChild reads this machine's own process events.
 // It needs root and a kernel with process events, as the guest helper has.
 func TestKernelProcessesRecordAChild(t *testing.T) {
+	if os.Getenv("EXECENV_PROCESS_EVENTS") != "1" {
+		t.Skip("use make process-events on a dedicated Linux machine")
+	}
 	if os.Geteuid() != 0 {
-		t.Skip("the process events connector needs root")
+		t.Fatal("the process events connector needs root")
 	}
 	group, err := procfs{}.cgroup(os.Getpid())
 	if err != nil {
-		t.Skipf("no unified hierarchy: %v", err)
+		t.Fatalf("no unified hierarchy: %v", err)
 	}
 	reader, err := openConnector()
 	if err != nil {
-		t.Skipf("kernel lacks process events: %v", err)
+		t.Fatalf("kernel lacks process events: %v", err)
 	}
 	dir := t.TempDir()
 	source := &kernelProcesses{reader: reader, tracker: newTracker(procfs{}, group, -1, dir)}
@@ -108,16 +111,19 @@ func TestKernelProcessesRecordAChild(t *testing.T) {
 // A leader that calls pthread_exit leaves the process alive until its last
 // worker finishes. Exercise the real connector when this machine has it.
 func TestKernelTracksExitOfLastThread(t *testing.T) {
+	if os.Getenv("EXECENV_PROCESS_EVENTS") != "1" {
+		t.Skip("use make process-events on a dedicated Linux machine")
+	}
 	if os.Geteuid() != 0 {
-		t.Skip("the process events connector needs root")
+		t.Fatal("the process events connector needs root")
 	}
 	group, err := procfs{}.cgroup(os.Getpid())
 	if err != nil {
-		t.Skipf("no unified hierarchy: %v", err)
+		t.Fatalf("no unified hierarchy: %v", err)
 	}
 	cc, err := exec.LookPath("cc")
 	if err != nil {
-		t.Skip("C compiler unavailable")
+		t.Fatal("C compiler unavailable")
 	}
 	exe := t.TempDir() + "/thread-exit"
 	if out, err := exec.Command(cc, "-pthread", "testdata/thread_exit.c", "-o", exe).CombinedOutput(); err != nil {
@@ -125,7 +131,7 @@ func TestKernelTracksExitOfLastThread(t *testing.T) {
 	}
 	reader, err := openConnector()
 	if err != nil {
-		t.Skipf("kernel lacks process events: %v", err)
+		t.Fatalf("kernel lacks process events: %v", err)
 	}
 	defer reader.close()
 	timer := time.AfterFunc(5*time.Second, func() { _ = reader.close() })

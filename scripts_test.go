@@ -470,3 +470,50 @@ esac
 		t.Fatal("published local fixture changed")
 	}
 }
+
+// Exercise only the wrapper's control flow. Every network command is a
+// fixture, and the private PATH cannot find a real unshare or ip binary.
+func TestNetworkProofRequiresPrivateNamespaceAndStableForwarding(t *testing.T) {
+	for _, tc := range []struct {
+		name, inner, after, code string
+		wantStatus               int
+	}{
+		{"success", "private", "0", "0", 0},
+		{"same namespace", "host", "0", "0", 1},
+		{"forwarding changed", "private", "1", "0", 1},
+		{"test failed", "private", "0", "7", 7},
+		{"failed and changed", "private", "1", "7", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			commands := map[string]string{
+				"cat":      `if [ -f "$MARK" ]; then echo "$AFTER"; else echo 0; fi`,
+				"readlink": `echo "${CURRENT:-host}"`,
+				"unshare": `test "$1 $2 $3 $4" = "--mount --net -- sh" || exit 99
+shift 4
+export CURRENT="$INNER"
+exec /bin/sh "$@"`,
+				"ip": `test "$CURRENT" = private || exit 98
+test "$*" = "link set lo up" || exit 97`,
+				"proof": `test "$1" = "argument with spaces" || exit 96
+: >"$MARK"
+exit "$CODE"`,
+			}
+			for name, body := range commands {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nset -eu\n"+body+"\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mark := filepath.Join(dir, "called")
+			cmd := exec.Command("/bin/sh", "scripts/test-in-netns", "proof", "argument with spaces")
+			cmd.Env = []string{"PATH=" + dir, "MARK=" + mark, "INNER=" + tc.inner, "AFTER=" + tc.after, "CODE=" + tc.code}
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.wantStatus {
+				t.Fatalf("wrapper status: %v, output %s", err, out)
+			}
+			if _, err := os.Stat(mark); (err == nil) != (tc.inner != "host") {
+				t.Fatal("wrong namespace used for test execution")
+			}
+		})
+	}
+}

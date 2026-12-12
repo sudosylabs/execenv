@@ -1535,7 +1535,8 @@ Pull requests run `make check`. Catalog-related pull requests smoke-bake
 `fixture`. Version tags start the [release acceptance workflow](docs/release-acceptance.md).
 Publication requires validated build inputs, boot checks for the images
 and distribution evidence. Local hardware checks use `make isolation`,
-`make network` and `make certify`. See [lifecycle and diagnostics](docs/lifecycle.md)
+`make network`, `make process-events` and `make certify`.
+See [lifecycle and diagnostics](docs/lifecycle.md)
 for recovery behavior and the counters in `Ready`. The [validation guide](docs/validation.md)
 describes hardware prerequisites, resource measurements and journal soaks.
 

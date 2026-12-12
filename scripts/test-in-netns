@@ -1,0 +1,21 @@
+#!/bin/sh
+# Keep live filter and guest network tests off the host network.
+set -eu
+forwarding=/proc/sys/net/ipv4/ip_forward
+before=$(cat "$forwarding")
+outer=$(readlink /proc/self/ns/net)
+test -n "$outer" && test -n "$before" || exit 1
+status=0
+unshare --mount --net -- sh -ec '
+    inner=$(readlink /proc/self/ns/net)
+    test -n "$inner" && test "$inner" != "$1" || exit 1
+    shift
+    ip link set lo up
+    exec "$@"
+' test-in-netns "$outer" "$@" || status=$?
+after=$(cat "$forwarding")
+if [ "$before" != "$after" ]; then
+    echo "Host forwarding changed during the network test" >&2
+    exit 1
+fi
+exit "$status"
