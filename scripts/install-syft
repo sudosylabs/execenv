@@ -1,0 +1,10 @@
+#!/bin/sh
+# Reviewed upstream linux/amd64 archive and checksum, independently pinned.
+set -eu
+version=1.57.2
+sha=ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+dir=$(mktemp -d)
+curl --proto '=https' --proto-redir '=https' -fsSL "https://github.com/anchore/syft/releases/download/v$version/syft_${version}_linux_amd64.tar.gz" -o "$dir/syft.tar.gz"
+printf '%s  %s\n' "$sha" "$dir/syft.tar.gz" | sha256sum --status -c -
+tar -xzf "$dir/syft.tar.gz" -C "$dir" syft
+printf '%s\n' "$dir" >> "$GITHUB_PATH"

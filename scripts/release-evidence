@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Verify production inputs and collect redistributable review materials."""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tarfile
+from urllib.parse import urlsplit
+
+HERE = Path(__file__).resolve().parent
+HEX = re.compile(r"[0-9a-f]{64}")
+IMAGES = {"fixture", "go", "java", "node", "python", "default"}
+
+
+def require(cond, message):
+    if not cond:
+        raise ValueError(message)
+
+
+def digest(path):
+    with path.open("rb") as file:
+        sha = hashlib.sha256()
+        for data in iter(lambda: file.read(1 << 20), b""):
+            sha.update(data)
+        return sha.hexdigest()
+
+
+def write(path, value):
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+
+
+def public_source(url):
+    parsed = urlsplit(url)
+    require(parsed.scheme == "https" and parsed.hostname and not parsed.username
+            and not parsed.password and not parsed.fragment and not parsed.query,
+            "a public versioned HTTPS source location is required")
+
+
+def kernel(out):
+    # A single reviewed record binds the two independent downloads.
+    record = json.loads(os.environ["KERNEL_PROVENANCE_JSON"])
+    version = record["version"]
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9._+-]*", version),
+            "versioned kernel evidence required")
+    public_source(record["source_url"])
+    for filename, field in [("vmlinux", "kernel_sha256"), ("kernel.config", "config_sha256")]:
+        path = out / filename
+        require(path.is_file() and path.stat().st_size and HEX.fullmatch(record[field])
+                and digest(path) == record[field], "kernel or configuration verification failed")
+    subprocess.run([HERE / "check-kernel-config", out / "kernel.config"], check=True)
+    metadata = {k: record[k] for k in ("version", "kernel_sha256", "config_sha256", "source_url")}
+    write(out / "kernel.provenance.json", metadata)
+    write(out / "vmlinux.spdx.json", {
+        "spdxVersion": "SPDX-2.3", "SPDXID": "SPDXRef-DOCUMENT", "dataLicense": "CC0-1.0",
+        "name": "vmlinux", "documentNamespace": "https://spdx.org/spdxdocs/linux-" + record["kernel_sha256"],
+        "creationInfo": {"creators": ["Tool: execenv-release-evidence"],
+                         "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
+        "documentDescribes": ["SPDXRef-Kernel"], "packages": [{
+            "SPDXID": "SPDXRef-Kernel", "name": "Linux", "versionInfo": version,
+            "downloadLocation": record["source_url"], "filesAnalyzed": False,
+            "checksums": [{"algorithm": "SHA256", "checksumValue": record["kernel_sha256"]}],
+            "licenseConcluded": "NOASSERTION", "licenseDeclared": "NOASSERTION",
+            "copyrightText": "NOASSERTION",
+        }],
+    })
+
+
+def review(out, optional):
+    record = json.loads(os.environ["RELEASE_REVIEW_JSON"])
+    public_source(record["source_url"])
+    require(record["reviewer"].strip() and record["commit"] == os.environ["GITHUB_SHA"]
+            and re.fullmatch(r"[0-9a-f]{40}", record["commit"])
+            and HEX.fullmatch(record["source_sha256"]), "missing review for this commit")
+    components = {"default"} if optional else (IMAGES - {"default"}) | {"execenv", "execenvctl", "vmlinux"}
+    require(components <= set(record["components"]), "incomplete distribution coverage")
+    # Verify availability and the content of the reviewed source archive
+    # without extracting or executing any of its contents.
+    with subprocess.Popen(["curl", "--proto", "=https", "--proto-redir", "=https",
+                           "--max-time", "1800", "-fsSL", record["source_url"]],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as fetch:
+        sha = hashlib.sha256()
+        size = 0
+        for data in iter(lambda: fetch.stdout.read(1 << 20), b""):
+            sha.update(data)
+            size += len(data)
+        require(fetch.wait() == 0 and size > 0 and sha.hexdigest() == record["source_sha256"],
+                "source archive unavailable or changed")
+    name = "default.review.json" if optional else "release.review.json"
+    write(out / name, {k: record[k] for k in ("commit", "reviewer", "source_url", "source_sha256", "components")})
+
+
+def snapshot(out, image, source, recipe):
+    require(image in IMAGES, "unknown image")
+    if recipe:
+        text = recipe.read_text()
+        bases = re.findall(r"^FROM[ \t]+(\S+)[ \t]*$", text, re.MULTILINE | re.IGNORECASE)
+        require(len(bases) == 1, "one explicit base per recipe is required")
+        source = bases[0]
+    require(source and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/@._:-]*", source), "invalid image source")
+    subprocess.run(["docker", "pull", "--platform", "linux/amd64", source],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    info = json.loads(subprocess.check_output(["docker", "image", "inspect", source]))[0]
+    ref = info["RepoDigests"][0]
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/._:-]*@sha256:[0-9a-f]{64}", ref),
+            "registry has no immutable digest")
+    if recipe:
+        (out / "Dockerfile").write_text(re.sub(r"^FROM[ \t]+\S+[ \t]*$", "FROM " + ref, text,
+                                                flags=re.MULTILINE | re.IGNORECASE))
+    (out / "image-ref").write_text(ref + "\n")
+    record = {"image": image, "source": source, "immutable_ref": ref, "platform": "linux/amd64",
+              "commit": os.environ["GITHUB_SHA"], "agent_sha256": digest(Path("execenv")),
+              "kernel_sha256": digest(out / "vmlinux"), "guest_init_sha256": digest(HERE / "guest.sh")}
+    if recipe:
+        record["recipe_sha256"] = digest(recipe)
+    write(out / f"{image}.provenance.json", record)
+
+
+def collect(archive, path, name):
+    if path.is_file() and not path.is_symlink():
+        archive.add(path, arcname=name, recursive=False)
+
+
+def notices(out, image, root):
+    require(image in IMAGES, "unknown image")
+    with tarfile.open(out / f"{image}.notices.tar.gz", "w:gz") as archive:
+        for folder, dirs, names in os.walk(root, followlinks=False):
+            for name in sorted(names):
+                path = Path(folder) / name
+                rel = path.relative_to(root)
+                if (re.match(r"^(license|licence|notice|copyright|copying)([._-].*)?$", name, re.I)
+                        or str(rel).startswith(("usr/share/licenses/", "opt/java/openjdk/legal/"))):
+                    collect(archive, path, str(rel))
+        collect(archive, HERE.parent / "LICENSE", "execenv/LICENSE")
+        collect(archive, HERE.parent / "NOTICE", "execenv/NOTICE")
+
+
+def binaries(out):
+    modules = subprocess.check_output(["go", "list", "-deps", "-f",
+        "{{if .Module}}{{.Module.Path}} {{.Module.Dir}}{{end}}",
+        "./cmd/execenv", "./cmd/execenvctl"], text=True).splitlines()
+    modules.append("Go " + subprocess.check_output(["go", "env", "GOROOT"], text=True).strip())
+    with tarfile.open(out / "binaries.notices.tar.gz", "w:gz") as archive:
+        for line in sorted(set(modules)):
+            if not line:
+                continue
+            module, directory = line.split(" ", 1)
+            for path in sorted(Path(directory).iterdir()):
+                if re.match(r"^(license|licence|notice|copyright|copying|patents)([._-].*)?$", path.name, re.I):
+                    collect(archive, path, f"{module}/{path.name}")
+    write(out / "binaries.provenance.json", {
+        "commit": os.environ["GITHUB_SHA"], "tag": os.environ["GITHUB_REF_NAME"],
+        "go_version": subprocess.check_output(["go", "version"], text=True).strip(),
+        "go_mod_sha256": digest(Path("go.mod")), "go_sum_sha256": digest(Path("go.sum")),
+        "syft_installer_sha256": digest(HERE / "install-syft"),
+        "binaries": {name: digest(out / name) for name in ("execenv", "execenvctl")},
+    })
+
+
+def check(out, optional):
+    ids = ["default"] if optional else sorted(IMAGES - {"default"})
+    for image in ids:
+        meta = json.loads((out / f"{image}.provenance.json").read_text())
+        require(meta["image"] == image and meta["commit"] == os.environ["GITHUB_SHA"]
+                and meta["kernel_sha256"] == digest(out / "vmlinux")
+                and meta["agent_sha256"] == digest(out / "execenv"), "bake inputs changed")
+    for item in ids + ([] if optional else ["execenv", "execenvctl", "vmlinux"]):
+        spdx = json.loads((out / f"{item}.spdx.json").read_text())
+        require(spdx.get("packages") and spdx.get("spdxVersion", "").startswith("SPDX-"),
+                "empty software inventory")
+    for item in ids + ([] if optional else ["binaries"]):
+        with tarfile.open(out / f"{item}.notices.tar.gz", "r:gz") as archive:
+            require(archive.getnames(), "missing notices")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("task", choices=["kernel", "review", "snapshot", "notices", "binaries", "check"])
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--default", action="store_true")
+    parser.add_argument("--id")
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--recipe", type=Path)
+    parser.add_argument("--source")
+    args = parser.parse_args()
+    if args.task == "kernel":
+        kernel(args.out)
+    elif args.task == "review":
+        review(args.out, args.default)
+    elif args.task == "snapshot":
+        snapshot(args.out, args.id, args.source, args.recipe)
+    elif args.task == "notices":
+        notices(args.out, args.id, args.root)
+    elif args.task == "binaries":
+        binaries(args.out)
+    elif args.task == "check":
+        check(args.out, args.default)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, KeyError, ValueError, TypeError, IndexError, AttributeError,
+            subprocess.CalledProcessError, tarfile.TarError):
+        sys.exit("release evidence is missing, invalid or inconsistent")

@@ -40,6 +40,7 @@ SOURCE=
 DOCKERFILE=
 ID=$DEFAULT_ID
 SIZE=
+EVIDENCE_DIR=
 
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -49,6 +50,7 @@ while [ $# -gt 0 ]; do
 	--source) SOURCE=${2:-}; shift 2 ;;
 	--dockerfile) DOCKERFILE=${2:-}; shift 2 ;;
 	--id) ID=${2:-}; shift 2 ;;
+	--evidence-dir) EVIDENCE_DIR=${2:-}; shift 2 ;;
 	--size) SIZE=${2:-}; shift 2 ;;
 	-h | --help) usage ;;
 	*) usage ;;
@@ -128,6 +130,14 @@ rm -f "$STAGING/etc/machine-id" "$STAGING/var/lib/dbus/machine-id"
 rm -f "$STAGING/var/lib/systemd/random-seed" "$STAGING/var/lib/urandom/random-seed"
 : >"$STAGING/etc/machine-id"
 
+# Production scans the actual exported tree after adding guest init and
+# the agent, before the filesystem is sealed. A failed scan fails the bake.
+if [ -n "$EVIDENCE_DIR" ]; then
+	need_cmd syft
+	SYFT_CHECK_FOR_APP_UPDATE=false syft scan --quiet "dir:$STAGING" -o "spdx-json=$EVIDENCE_DIR/$ID.spdx.json"
+	"$here/release-evidence" notices "$EVIDENCE_DIR" --id "$ID" --root "$STAGING"
+fi
+
 if [ -z "$SIZE" ]; then
 	bytes=$(du -sk "$STAGING" | awk '{printf "%.0f\n", $1 * 1024}')
 	SIZE=$((bytes * 2 + 64 * 1024 * 1024))
@@ -160,5 +170,4 @@ INSPECT=$("$CLI" image inspect --format '{{.Id}}' "$REF" 2>/dev/null || true)
 printf '{\n  "id": "%s",\n  "kernel": "%s",\n  "rootfs": "%s",\n  "hash": "%s",\n  "source": "%s"\n}\n' \
 	"$ID" "$KERNEL_NAME" "$ROOTFS_NAME" "$HASH" "$PIN" >"$OUT/catalog.json"
 
-printf 'id=%s kernel=%s rootfs=%s hash=%s source=%s\n' \
-	"$ID" "$KERNEL_OUT" "$ROOTFS" "$HASH" "$PIN"
+printf 'baked catalog image %s\n' "$ID"
