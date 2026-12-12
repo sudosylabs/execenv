@@ -68,7 +68,7 @@ func (h *server) Export(ctx context.Context, req *connect.Request[execenvv1.Expo
 
 func (h *server) WriteFile(ctx context.Context, stream *connect.ClientStream[execenvv1.WriteFileRequest]) (*connect.Response[execenvv1.FileInfo], error) {
 	if !stream.Receive() || stream.Msg().GetHeader() == nil {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	header := stream.Msg().GetHeader()
 	env, fence, err := h.fenced(header.GetFence())
@@ -97,7 +97,7 @@ func (h *server) GetTransfer(ctx context.Context, req *connect.Request[execenvv1
 
 func (h *server) Import(ctx context.Context, stream *connect.ClientStream[execenvv1.ImportRequest]) (*connect.Response[execenvv1.ImportResponse], error) {
 	if !stream.Receive() || stream.Msg().GetHeader() == nil {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	header := stream.Msg().GetHeader()
 	env, fence, err := h.fenced(header.GetFence())

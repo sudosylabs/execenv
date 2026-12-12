@@ -27,7 +27,7 @@ func seedFrom(s *execenvv1.Seed) execenv.Seed {
 
 func (h *server) PutSeed(ctx context.Context, stream *connect.ClientStream[execenvv1.PutSeedRequest]) (*connect.Response[execenvv1.Seed], error) {
 	if !stream.Receive() || stream.Msg().GetDigest() == "" {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	digest := stream.Msg().GetDigest()
 	body := &wire.ChunkReader{Next: func() ([]byte, bool, error) {

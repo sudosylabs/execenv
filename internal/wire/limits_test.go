@@ -16,6 +16,29 @@ import (
 	"github.com/sudosylabs/execenv/internal/gen/execenv/v1/execenvv1connect"
 )
 
+func TestReceiveErrorsPreserveCauseWithoutPrivateText(t *testing.T) {
+	private := errors.New("private text")
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		combined := errors.Join(private, cause)
+		for _, err := range []error{Error(combined), HeaderError(combined), HostError("read", combined)} {
+			if strings.Contains(err.Error(), private.Error()) || !errors.Is(err, cause) {
+				t.Fatalf("unexpected error %v", err)
+			}
+		}
+	}
+	for _, test := range []struct{ transport, want error }{
+		{nil, execenv.ErrInvalid},
+		{connect.NewError(connect.CodeResourceExhausted, private), execenv.ErrTooLarge},
+		{connect.NewError(connect.CodeCanceled, private), context.Canceled},
+		{connect.NewError(connect.CodeDeadlineExceeded, private), context.DeadlineExceeded},
+	} {
+		err := HeaderError(test.transport)
+		if strings.Contains(err.Error(), private.Error()) || !errors.Is(HostError("receive", err), test.want) {
+			t.Fatalf("unexpected header error %v", err)
+		}
+	}
+}
+
 func TestCompressedAndPlainEnvelopes(t *testing.T) {
 	for _, path := range []string{execenvv1connect.HostServiceHelloProcedure, guestv1connect.AgentServiceHelloProcedure, guestv1connect.AgentServiceWriteFileProcedure, execenvv1connect.FileServiceWriteFileProcedure} {
 		t.Run(path, func(t *testing.T) {

@@ -517,7 +517,7 @@ func (h *server) UpdateLimits(ctx context.Context, req *connect.Request[execenvv
 
 func (h *server) UploadContent(ctx context.Context, stream *connect.ClientStream[execenvv1.UploadContentRequest]) (*connect.Response[execenvv1.ContentReference], error) {
 	if !stream.Receive() {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	header := stream.Msg().GetFence()
 	if header == nil {

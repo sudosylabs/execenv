@@ -394,7 +394,7 @@ func (s *server) journalGuard() error {
 
 func (s *server) UploadContent(_ context.Context, stream *connect.ClientStream[execenvv1.UploadContentRequest]) (*connect.Response[execenvv1.ContentReference], error) {
 	if !stream.Receive() || stream.Msg().GetFence() == nil {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	fence := wire.FenceFrom(stream.Msg().GetFence())
 	if execenv.ValidateProjectionFence(fence) != nil {

@@ -81,7 +81,7 @@ func (s *server) ReadFile(_ context.Context, req *connect.Request[execenvv1.Read
 
 func (s *server) WriteFile(ctx context.Context, stream *connect.ClientStream[execenvv1.WriteFileRequest]) (*connect.Response[execenvv1.FileInfo], error) {
 	if !stream.Receive() || stream.Msg().GetHeader() == nil {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	h := stream.Msg().GetHeader()
 	body := wire.WriteChunks(stream.Receive, stream.Msg, stream.Err)
@@ -130,7 +130,7 @@ func (s *server) Remove(ctx context.Context, req *connect.Request[execenvv1.Remo
 
 func (s *server) Import(ctx context.Context, stream *connect.ClientStream[execenvv1.ImportRequest]) (*connect.Response[execenvv1.ImportResponse], error) {
 	if !stream.Receive() || stream.Msg().GetHeader() == nil {
-		return nil, wire.Error(execenv.ErrInvalid)
+		return nil, wire.HeaderError(stream.Err())
 	}
 	h := stream.Msg().GetHeader()
 	body := wire.ImportChunks(stream.Receive, stream.Msg, stream.Err)

@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -15,6 +16,23 @@ import (
 
 // ChunkSize bounds one message of file content or terminal output.
 const ChunkSize = 64 << 10
+
+// HeaderError preserves receive failures when the first client message is
+// missing or malformed. Never send the transport's original text to a peer.
+func HeaderError(err error) error {
+	switch connect.CodeOf(err) {
+	case connect.CodeResourceExhausted:
+		return Error(execenv.ErrTooLarge)
+	case connect.CodeCanceled:
+		return Error(context.Canceled)
+	case connect.CodeDeadlineExceeded:
+		return Error(context.DeadlineExceeded)
+	}
+	if err == nil {
+		return Error(execenv.ErrInvalid)
+	}
+	return Error(err)
+}
 
 // ChunkReader turns a stream of chunks into an io.Reader. next returns the
 // next chunk, or false and why the stream ended (nil at its clean end).
