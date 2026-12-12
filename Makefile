@@ -44,14 +44,14 @@ vet:
 
 # Live isolation tests need a Linux host with the isolation device and
 # supervisor binaries. They are not part of check. Network allowlist
-# guest-side proofs are in isolated/network_linux_test.go (root) and
+# guest-side proofs are in isolated/network_live_linux_test.go (root) and
 # TestLiveAllowlistDeniesFromGuest (isolation hardware).
 isolation:
 	EXECENV_ISOLATION=1 go test -p 1 -tags=isolation -count=1 ./isolated ./daemon
 
 # Guest-side allowlist proof. Needs root and ip/iptables. Not part of check.
 network:
-	EXECENV_NETWORK=1 unshare --net -- sh -ec 'ip link set lo up; go test -tags=network -count=1 ./isolated -run "^TestDeniedDestinationUnreachableFromGuestSide$$"'
+	EXECENV_NETWORK=1 unshare --mount --net -- sh -ec 'ip link set lo up; go test -tags=network -count=1 ./isolated -run "^TestDeniedDestinationUnreachableFromGuestSide$$"'
 
 # Certification path: a bootstrapped host through the daemon and remote
 # client. Requires fixture disks; missing paths fail instead of skip.

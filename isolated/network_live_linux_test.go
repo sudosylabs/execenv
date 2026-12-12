@@ -4,7 +4,6 @@ package isolated
 
 import (
 	"context"
-
 	"fmt"
 	"net"
 	"net/http"
@@ -27,20 +26,20 @@ func TestDeniedDestinationUnreachableFromGuestSide(t *testing.T) {
 		t.Skip("requires explicit network proof")
 	}
 	if os.Geteuid() != 0 {
-		t.Skip("filter proof needs root")
+		t.Fatal("filter proof needs root")
 	}
 	if _, err := exec.LookPath("ip"); err != nil {
-		t.Skip("ip not available")
+		t.Fatal("ip not available")
 	}
 	if _, err := exec.LookPath("iptables"); err != nil {
-		t.Skip("iptables not available")
+		t.Fatal("iptables not available")
 	}
 
 	ns := fmt.Sprintf("et%x", time.Now().UnixNano()&0xffffff)
 	hostVeth := "ec" + ns[len(ns)-6:]
 	guestVeth := "eg" + ns[len(ns)-6:]
 	if err := runIP("netns", "add", ns); err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = runIP("netns", "delete", ns) })
 
