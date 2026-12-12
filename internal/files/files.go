@@ -22,6 +22,7 @@ import (
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/archive"
 	"github.com/sudosylabs/execenv/internal/content"
+	"github.com/sudosylabs/execenv/internal/tree"
 )
 
 // FS is one workspace.
@@ -496,7 +497,8 @@ func (f *FS) Move(from, to string) error {
 		if err != nil {
 			return notFound(err)
 		}
-		return execenv.ValidatePath(to + strings.TrimPrefix(name, from))
+		_, err = tree.Rebase(name, from, to)
+		return err
 	}); err != nil {
 		return err
 	}

@@ -9,10 +9,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -285,8 +285,16 @@ func (j *Journal) Apply(ctx context.Context, request execenv.ProjectionApply) (e
 			resultErr = execenv.ErrConflict
 			return nil
 		}
-		if err := j.catchUp(); err != nil {
+		protected := make(tree.Roots, len(request.Mutations))
+		for _, m := range request.Mutations {
+			protected.Add(m.Path, m.DestinationPath)
+		}
+		if err := j.catchUp(protected); err != nil {
 			resultErr = err
+			return nil
+		}
+		if j.unsettled {
+			resultErr = execenv.ErrConflict
 			return nil
 		}
 		touched := false
@@ -365,7 +373,7 @@ func (j *Journal) Observe(ctx context.Context, fence execenv.ProjectionFence, af
 	// The workload keeps running: a capture never freezes it. Every dirty
 	// path is hashed now, so each Observe reports everything changed before
 	// it was called.
-	if err := j.catchUp(); err != nil && !errors.Is(err, execenv.ErrLagged) {
+	if err := j.catchUp(nil); err != nil && !errors.Is(err, execenv.ErrLagged) {
 		return execenv.ObservationPage{}, err
 	}
 	return j.log.Page(after, limit)
@@ -373,11 +381,11 @@ func (j *Journal) Observe(ctx context.Context, fence execenv.ProjectionFence, af
 
 // catchUp captures what changed since the last capture: the paths the
 // watcher names, or the whole workspace when it cannot say.
-func (j *Journal) catchUp() error {
+func (j *Journal) catchUp(protected tree.Roots) error {
 	if j.log.IsLagged() {
 		return execenv.ErrLagged
 	}
-	whole := j.unsettled || j.watcher == nil || time.Since(j.walked) >= WalkInterval
+	whole := protected != nil || j.unsettled || j.watcher == nil || time.Since(j.walked) >= WalkInterval
 	var taken Changes
 	if j.watcher != nil {
 		taken = j.watcher.Take()
@@ -386,7 +394,7 @@ func (j *Journal) catchUp() error {
 	if !whole && len(taken.Paths) == 0 {
 		return nil
 	}
-	if err := j.observeCaptured(taken.Paths, whole, taken.Writers); err != nil {
+	if err := j.observeCaptured(taken.Paths, whole, taken.Writers, protected); err != nil {
 		return err
 	}
 	if whole {
@@ -413,12 +421,9 @@ func (j *Journal) ignoreChanged(paths []string) bool {
 	if rules == nil {
 		return false
 	}
-	for _, p := range paths {
-		if p == rules.File() {
-			return true
-		}
-	}
-	return false
+	roots := make(tree.Roots, len(paths))
+	roots.Add(paths...)
+	return roots.Contains(rules.File())
 }
 
 // Watcher names the paths under the workspace that changed since it was
@@ -448,11 +453,11 @@ func (j *Journal) Watch(w Watcher) { j.watcher = w }
 
 // observeCaptured captures the workspace, walking it whole or reading only
 // the dirty paths, and logs what changed since the last capture.
-func (j *Journal) observeCaptured(dirty []string, whole bool, writers map[string]string) error {
+func (j *Journal) observeCaptured(dirty []string, whole bool, writers map[string]string, protected tree.Roots) error {
 	var next *guesttree.Snapshot
 	var err error
 	if whole {
-		next, err = guesttree.Capture(j.home, j.snapshot, j.observePolicy())
+		next, err = guesttree.CaptureForApply(j.home, j.snapshot, j.observePolicy(), protected)
 	} else {
 		next, err = guesttree.CaptureDirty(j.home, j.snapshot, j.observePolicy(), dirty)
 	}
@@ -516,18 +521,14 @@ func (j *Journal) captureProjection(mutations []tree.Mutation) error {
 	// Initialization (nil) wrote the whole tree.
 	var next *guesttree.Snapshot
 	var err error
+	roots := tree.Batch{Mutations: mutations}.Roots()
 	if mutations == nil {
 		next, err = guesttree.Capture(j.home, j.snapshot, observe)
 	} else {
-		roots := make([]string, 0, 2*len(mutations))
-		for _, m := range mutations {
-			for _, root := range []string{m.Path, m.From} {
-				if root != "" {
-					roots = append(roots, root)
-				}
-			}
+		next, err = guesttree.CaptureDirty(j.home, j.snapshot, observe, slices.Collect(maps.Keys(roots)))
+		if rules := j.state.Ignore(); rules != nil && roots.Contains(rules.File()) {
+			j.walked = time.Time{}
 		}
-		next, err = guesttree.CaptureDirty(j.home, j.snapshot, observe, roots)
 	}
 	if err != nil {
 		return err
@@ -535,15 +536,7 @@ func (j *Journal) captureProjection(mutations []tree.Mutation) error {
 	// Rebind only exact projected path/kind/content effects. Unrelated captured
 	// guest nodes keep their physical identities and pending observation bytes.
 	for name, node := range j.state.Nodes() {
-		affected := mutations == nil
-		for _, m := range mutations {
-			for _, root := range []string{m.Path, m.From} {
-				if root != "" && (name == root || strings.HasPrefix(name, root+"/")) {
-					affected = true
-				}
-			}
-		}
-		if !affected {
+		if mutations != nil && !roots.Contains(name) {
 			continue
 		}
 		actual, ok := next.Nodes[name]
@@ -557,6 +550,10 @@ func (j *Journal) captureProjection(mutations []tree.Mutation) error {
 	j.unsettled = next.Unsettled
 	return nil
 }
+
+// NeedsWalk reports a policy invalidation so the adapter can wake a
+// waiting observer even when no guest write occurred.
+func (j *Journal) NeedsWalk() bool { return j.walked.IsZero() }
 
 // observePolicy returns the capture filter for the ignore file as the guest
 // left it, or nil when nothing is ignored. Projected paths are held.

@@ -118,6 +118,9 @@ func (e *environment) ApplyProjection(ctx context.Context, request execenv.Proje
 	err := e.journaled(ctx, request.Fence, func() error {
 		var err error
 		receipt, err = e.journal.Apply(ctx, request)
+		if err == nil && e.journal.NeedsWalk() {
+			e.dirty.touch()
+		}
 		return err
 	})
 	return receipt, err

@@ -14,12 +14,12 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 
 	"github.com/sudosylabs/execenv"
 	"github.com/sudosylabs/execenv/internal/content"
 	"github.com/sudosylabs/execenv/internal/files"
+	"github.com/sudosylabs/execenv/internal/tree"
 )
 
 type Node struct {
@@ -112,11 +112,18 @@ func (s *Snapshot) node(name string) (Node, bool) {
 // observe leaves ignored paths out; see Observe. Only new or changed files
 // are hashed; nothing is copied.
 func Capture(home string, previous *Snapshot, observe Observe) (*Snapshot, error) {
+	return CaptureForApply(home, previous, observe, nil)
+}
+
+// CaptureForApply checks the complete namespace with the writers stopped.
+// Rehash protected subtrees even when a mapped write left timestamps alone.
+func CaptureForApply(home string, previous *Snapshot, observe Observe, protected tree.Roots) (*Snapshot, error) {
 	c, err := newCapturer(home, previous, observe, map[string]Node{})
 	if err != nil {
 		return nil, err
 	}
 	defer c.root.Close()
+	c.protected = protected
 	if err := c.visit("."); err != nil {
 		return nil, err
 	}
@@ -136,8 +143,10 @@ func CaptureDirty(home string, previous *Snapshot, observe Observe, paths []stri
 		return Capture(home, previous, observe)
 	}
 	nodes := make(map[string]Node, len(previous.Nodes))
+	affected := make(tree.Roots, len(roots))
+	affected.Add(roots...)
 	for name, node := range previous.Nodes {
-		if !underAny(name, roots) {
+		if !affected.Contains(name) {
 			nodes[name] = node
 		}
 	}
@@ -198,22 +207,14 @@ func dirtyRoots(paths []string) (roots []string, whole bool) {
 		clean = append(clean, p)
 	}
 	slices.Sort(clean)
+	covered := make(tree.Roots, len(clean))
 	for _, p := range slices.Compact(clean) {
-		if !underAny(p, roots) {
+		if !covered.Contains(p) {
+			covered.Add(p)
 			roots = append(roots, p)
 		}
 	}
 	return roots, false
-}
-
-// underAny reports whether name is one of roots or below one.
-func underAny(name string, roots []string) bool {
-	for _, r := range roots {
-		if name == r || strings.HasPrefix(name, r+"/") {
-			return true
-		}
-	}
-	return false
 }
 
 // capturer is one capture under way. result starts with the nodes it
@@ -227,6 +228,7 @@ type capturer struct {
 	previousByKey map[physicalKey]Node
 	seen          map[physicalKey]string
 	result        *Snapshot
+	protected     tree.Roots
 }
 
 func newCapturer(home string, previous *Snapshot, observe Observe, kept map[string]Node) (*capturer, error) {
@@ -329,7 +331,7 @@ func (c *capturer) entry(name string) error {
 		return c.visit(name)
 	}
 	st := stampOf(info)
-	if old, ok := c.previousByKey[key]; ok && old.Kind == kind && old.stamp == st && old.Content.Digest != "" {
+	if old, ok := c.previousByKey[key]; ok && old.Kind == kind && old.stamp == st && old.Content.Digest != "" && !c.protected.Contains(name) {
 		node.Content, node.stamp = old.Content, st
 		c.result.Nodes[name] = node
 		return nil
