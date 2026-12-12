@@ -75,3 +75,16 @@ func TestReleaseBaseUsesProcessTag(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestCatalogPartFailuresOmitDigestsAndURLs(t *testing.T) {
+	t.Parallel()
+	digest := hashBytes([]byte("expected"))
+	part := IndexPart{Name: "rootfs-" + digest + ".part", Size: 1, SHA256: digest}
+	for _, contents := range []map[string][]byte{{}, {part.Name: []byte("x")}} {
+		srv := newReleaseServer(t, contents)
+		err := appendPart(srv.URL, &strings.Builder{}, part)
+		if err == nil || strings.Contains(err.Error(), digest) || strings.Contains(err.Error(), srv.URL) {
+			t.Errorf("part diagnostic = %v", err)
+		}
+	}
+}

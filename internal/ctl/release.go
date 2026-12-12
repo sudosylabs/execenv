@@ -1,6 +1,7 @@
 package ctl
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -40,44 +41,59 @@ func fetchURL(url, dest string) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return wrap("fetch", err)
 	}
+	body, err := fetchAsset(url)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	file, err := os.CreateTemp(filepath.Dir(dest), ".download-")
+	if err != nil {
+		return wrap("fetch", err)
+	}
+	defer os.Remove(file.Name())
+	_, err = io.Copy(file, body)
+	if err == nil {
+		err = publishMode(file)
+	}
+	if err := errors.Join(err, file.Close()); err != nil {
+		return wrap("fetch", err)
+	}
+	return wrap("fetch", os.Rename(file.Name(), dest))
+}
+
+// The daemon's sandbox opens disks as a separate user. Apply the intended
+// permissions to the private staged inode even with a restrictive umask.
+func publishMode(file *os.File) error {
+	if err := file.Chmod(0o644); err != nil {
+		return err
+	}
+	return file.Sync()
+}
+
+// Release asset URLs may include credentials and content-addressed names.
+// Neither the URL nor server-supplied status text belongs in diagnostics.
+func fetchAsset(url string) (io.ReadCloser, error) {
 	resp, err := httpClient.Get(url)
 	if err != nil {
-		return wrap("fetch", err)
+		return nil, wrap("fetch", errors.New("release asset request failed"))
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return wrap("fetch", fmt.Errorf("%s: %s", filepath.Base(url), resp.Status))
+		_ = resp.Body.Close()
+		return nil, wrap("fetch", fmt.Errorf("release asset returned HTTP %d", resp.StatusCode))
 	}
-	tmp := dest + ".tmp"
-	file, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return wrap("fetch", err)
-	}
-	_, err = io.Copy(file, resp.Body)
-	closeErr := file.Close()
-	if err != nil {
-		_ = os.Remove(tmp)
-		return wrap("fetch", err)
-	}
-	if closeErr != nil {
-		_ = os.Remove(tmp)
-		return wrap("fetch", closeErr)
-	}
-	if err := os.Rename(tmp, dest); err != nil {
-		_ = os.Remove(tmp)
-		return wrap("fetch", err)
-	}
-	return nil
+	return resp.Body, nil
 }
 
 func fetchBytes(url string) ([]byte, error) {
-	resp, err := httpClient.Get(url)
+	body, err := fetchAsset(url)
 	if err != nil {
-		return nil, wrap("fetch", err)
+		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, wrap("fetch", fmt.Errorf("%s: %s", filepath.Base(url), resp.Status))
+	defer body.Close()
+	const maxMetadata = 16 << 20
+	data, err := io.ReadAll(io.LimitReader(body, maxMetadata+1))
+	if len(data) > maxMetadata {
+		return nil, wrap("fetch", errors.New("release metadata is too large"))
 	}
-	return io.ReadAll(resp.Body)
+	return data, err
 }

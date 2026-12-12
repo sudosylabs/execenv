@@ -108,7 +108,7 @@ func Upgrade(opts Options, stdout io.Writer) error {
 	for i, current := range doc.Images {
 		entry, _ := idx.lookup(current.ID)
 		if current.Hash == entry.Hash {
-			if got, err := isolated.Digest(current.Kernel, current.Rootfs); err == nil && got == entry.Hash {
+			if catalogImageReady(current) {
 				continue
 			}
 		}
@@ -269,6 +269,19 @@ func (o Options) checkUpgrade(drain bool) (bool, error) {
 	return true, nil
 }
 
+func catalogAssetReady(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm() == 0o644
+}
+
+func catalogImageReady(img daemon.Image) bool {
+	if !catalogAssetReady(img.Kernel) || !catalogAssetReady(img.Rootfs) {
+		return false
+	}
+	got, err := isolated.Digest(img.Kernel, img.Rootfs)
+	return err == nil && got == img.Hash
+}
+
 // prepareCatalogImage verifies a release pair before publishing its directory.
 // Existing paths are immutable while any catalog or grant can use them.
 func prepareCatalogImage(opts Options, base, kernelName string, entry IndexImage, installed []daemon.Image) (daemon.Image, error) {
@@ -276,7 +289,7 @@ func prepareCatalogImage(opts Options, base, kernelName string, entry IndexImage
 	hash := entry.Hash
 	dest := filepath.Join(dir, hash)
 	image := daemon.Image{ID: entry.ID, Kernel: filepath.Join(dest, "kernel"), Rootfs: filepath.Join(dest, "rootfs"), Hash: hash}
-	if got, err := isolated.Digest(image.Kernel, image.Rootfs); err == nil && got == hash {
+	if catalogImageReady(image) {
 		return image, nil
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -298,7 +311,7 @@ func prepareCatalogImage(opts Options, base, kernelName string, entry IndexImage
 		return daemon.Image{}, err
 	}
 	// A local kernel is safe to reuse only if it verifies with this rootfs.
-	if len(installed) != 0 {
+	if len(installed) != 0 && catalogAssetReady(installed[0].Kernel) {
 		kernel := installed[0].Kernel
 		if got, err := isolated.Digest(kernel, stagedRootfs); err == nil && got == hash {
 			_ = os.Link(kernel, stagedKernel)
@@ -316,7 +329,7 @@ func prepareCatalogImage(opts Options, base, kernelName string, entry IndexImage
 		return daemon.Image{}, err
 	}
 	if err := os.Rename(stage, dest); err != nil {
-		if got, verifyErr := isolated.Digest(image.Kernel, image.Rootfs); verifyErr == nil && got == hash {
+		if catalogImageReady(image) {
 			return image, nil
 		}
 		if _, statErr := os.Stat(dest); statErr != nil {

@@ -86,30 +86,27 @@ func (img IndexImage) fetchRootfs(base, dest string) (result error) {
 		return err
 	}
 	defer func() { result = errors.Join(result, out.Close()) }()
-	for _, part := range img.Parts {
+	for i, part := range img.Parts {
 		if err := appendPart(base, out, part); err != nil {
-			return err
+			return fmt.Errorf("catalog part %d: %w", i+1, err)
 		}
 	}
-	return nil
+	return publishMode(out)
 }
 
 func appendPart(base string, out io.Writer, part IndexPart) error {
-	resp, err := httpClient.Get(base + "/" + url.PathEscape(part.Name))
+	body, err := fetchAsset(base + "/" + url.PathEscape(part.Name))
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("download catalog part %q: %s", part.Name, resp.Status)
-	}
+	defer body.Close()
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(resp.Body, part.Size+1))
+	n, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(body, part.Size+1))
 	if err != nil {
 		return err
 	}
 	if n != part.Size || hex.EncodeToString(hash.Sum(nil)) != part.SHA256 {
-		return fmt.Errorf("catalog part %q failed size or digest verification", part.Name)
+		return errors.New("failed size or digest verification")
 	}
 	return nil
 }
