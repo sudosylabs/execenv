@@ -121,3 +121,31 @@ func TestWallExpiryRetriesExactEpoch(t *testing.T) {
 		t.Fatalf("old timeout hit replacement: %v", err)
 	}
 }
+
+func TestFailedManualRevokeLeavesDeadlineArmed(t *testing.T) {
+	l := &recordingLauncher{}
+	h := testHost(t, func() error { return nil }, l)
+	v, err := h.Ensure(t.Context(), execenv.Spec{ID: "kept", Image: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := v.(*environment)
+	var faults faulttest.Schedule
+	faults.Fail("stop", 1, execenv.ErrUnavailable)
+	l.instance(e.id).stopGate = func() error { return faults.Hit("stop") }
+	e.timer = lifetime.New(func(r lifetime.Reason) { h.expire(e, r) })
+	e.timer.Start(250*time.Millisecond, 0)
+	defer e.timer.Stop()
+	if err := v.Revoke(t.Context()); !errors.Is(err, execenv.ErrUnavailable) {
+		t.Fatalf("manual revoke: %v", err)
+	}
+	select {
+	case <-e.retired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("failed manual revoke cancelled the deadline")
+	}
+	r, err := h.Ready(t.Context())
+	if err != nil || r.Operations.CleanupRetries != 1 || r.Operations.CleanupFailures != 1 {
+		t.Errorf("missing retry metrics: %+v %v", r.Operations, err)
+	}
+}

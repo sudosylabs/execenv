@@ -401,6 +401,7 @@ func (h *Host) Revoke(ctx context.Context, id execenv.ID) error {
 		return err
 	}
 	delete(h.grants, id)
+	env.timer.Stop()
 	close(env.retired)
 	h.hub.Poke()
 	h.pool.Release(id)
@@ -422,6 +423,7 @@ func (h *Host) revokeExactWhen(ctx context.Context, env *environment, eligible f
 			return nil
 		}
 		delete(h.lost, env.id)
+		env.timer.Stop()
 		close(env.retired)
 		h.hub.Poke()
 	}
@@ -436,6 +438,7 @@ func (h *Host) revokeExactWhen(ctx context.Context, env *environment, eligible f
 		return nil
 	}
 	delete(h.grants, env.id)
+	env.timer.Stop()
 	close(env.retired)
 	h.hub.Poke()
 	h.pool.Release(env.id)
@@ -533,7 +536,11 @@ func (e *environment) revoke() error {
 func (e *environment) stop(cause error) (resultErr error) {
 	started := time.Now()
 	defer func() { e.host.metrics.Cleanup(&e.stats, started, resultErr) }()
-	e.timer.Stop()
+	// A failed user revoke must leave the wall deadline armed through
+	// cleanup and receipt persistence. A lost epoch awaits explicit release.
+	if errors.Is(cause, execenv.ErrLost) {
+		e.timer.Stop()
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.revoked = true

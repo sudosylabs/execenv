@@ -655,6 +655,7 @@ func (h *Host) revokeExactWhen(ctx context.Context, env *environment, eligible f
 	h.mu.Lock()
 	delete(h.grants, env.id)
 	delete(h.lost, env.id)
+	env.timer.Stop()
 	close(env.retired)
 	if active {
 		h.links.release(env.id)
