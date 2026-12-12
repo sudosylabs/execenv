@@ -2,6 +2,12 @@
 
 package workload
 
-import "github.com/sudosylabs/execenv"
+import (
+	"time"
+
+	"github.com/sudosylabs/execenv"
+)
 
 func RunInit([]string) error { return execenv.ErrUnavailable }
+
+func SetGuestTime(time.Time) error { return execenv.ErrUnavailable }

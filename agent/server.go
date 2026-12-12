@@ -135,6 +135,9 @@ func New(cfg Config) (*Agent, error) {
 		log:      processes.New(),
 		procs:    make(map[string]*guestProc),
 	}
+	if group != nil {
+		s.setClock = workload.SetGuestTime
+	}
 	a.s = s
 	contentDir := cfg.Content
 	if contentDir == "" {
@@ -292,6 +295,7 @@ type server struct {
 	scratch     string
 	workload    *workload.Group
 	workloadErr error
+	setClock    func(time.Time) error
 	journal     *journal.Journal
 	files       *files.FS
 	// processes is whether the process log source is recording; log keeps
@@ -335,12 +339,23 @@ func (s *server) Freeze(context.Context, *connect.Request[guestv1.FreezeRequest]
 	return connect.NewResponse(&guestv1.FreezeResponse{}), nil
 }
 
-func (s *server) Thaw(context.Context, *connect.Request[guestv1.ThawRequest]) (*connect.Response[guestv1.ThawResponse], error) {
+func (s *server) Thaw(_ context.Context, req *connect.Request[guestv1.ThawRequest]) (*connect.Response[guestv1.ThawResponse], error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.workload != nil {
 		if err := s.workload.Check(); err != nil {
 			return nil, wire.Error(err)
+		}
+	}
+	// A restored guest can resume at the saved clock position. Set wall
+	// time before any new process reports its start to a future adopter.
+	if s.frozen && s.setClock != nil {
+		now := req.Msg.GetHostTime()
+		if !now.IsValid() {
+			return nil, wire.Error(execenv.ErrInvalid)
+		}
+		if err := s.setClock(now.AsTime()); err != nil {
+			return nil, wire.Error(execenv.ErrUnavailable)
 		}
 	}
 	s.frozen = false

@@ -181,7 +181,10 @@ message FreezeRequest {}
 
 message FreezeResponse {}
 
-message ThawRequest {}
+message ThawRequest {
+  // Restore host wall time before accepting new process starts.
+  google.protobuf.Timestamp host_time = 1;
+}
 
 message ThawResponse {}
 

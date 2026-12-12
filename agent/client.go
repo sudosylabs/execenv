@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/sudosylabs/execenv"
 	guestv1 "github.com/sudosylabs/execenv/internal/gen/execenv/guest/v1"
@@ -160,7 +161,7 @@ func (c *Client) Quiesce(ctx context.Context) error {
 func (c *Client) Reopen(ctx context.Context) error {
 	ctx, cancel := c.call(ctx)
 	defer cancel()
-	if _, err := c.agent.Thaw(ctx, connect.NewRequest(&guestv1.ThawRequest{})); err != nil {
+	if _, err := c.agent.Thaw(ctx, connect.NewRequest(&guestv1.ThawRequest{HostTime: timestamppb.Now()})); err != nil {
 		return c.failure("thaw", err)
 	}
 	c.mu.Lock()
