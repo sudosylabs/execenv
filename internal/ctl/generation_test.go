@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +16,6 @@ import (
 
 func releaseFixture(t *testing.T, opts Options) Options {
 	t.Helper()
-	mustWrite(t, filepath.Join(opts.binDir(), "execenvctl"), linuxAMD64ELF("legacy manager"), 0o755)
 	index := fmt.Sprintf(`{"kernel":"kernel","images":[{"id":"fixture","rootfs":"disk","hash":%q}]}`, hashBytes([]byte("next kernelnext disk")))
 	files := map[string][]byte{
 		"index.json": []byte(index),
@@ -29,7 +29,7 @@ func releaseFixture(t *testing.T, opts Options) Options {
 
 func checkRelease(t *testing.T, opts Options, next bool) {
 	t.Helper()
-	wantDaemon, wantManager, disk := "bootstrap-fixture", "legacy manager", "rootfs-bytes"
+	wantDaemon, wantManager, disk := "bootstrap-fixture", "initial manager", "rootfs-bytes"
 	if next {
 		wantDaemon, wantManager, disk = "next daemon", "next manager", "next disk"
 	}
@@ -50,7 +50,7 @@ func checkRelease(t *testing.T, opts Options, next bool) {
 }
 
 func TestInterruptedPublicationReplaysEveryBoundary(t *testing.T) {
-	for _, step := range []string{"intent", "legacy", "execenv", "execenvctl", "host.json", "previous", "current", "activated", "confirmed"} {
+	for _, step := range []string{"intent", "previous", "current", "activated", "confirmed"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			opts := releaseFixture(t, bootstrappedWithFixture(t, t.TempDir()))
@@ -130,7 +130,7 @@ func TestCatalogSavePreservesCurrentSelector(t *testing.T) {
 }
 
 func TestRollbackReversesAnInterruptedActivation(t *testing.T) {
-	for _, step := range []string{"intent", "execenv", "current"} {
+	for _, step := range []string{"intent", "previous", "current"} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
 			opts := releaseFixture(t, bootstrappedWithFixture(t, t.TempDir()))
@@ -156,21 +156,36 @@ func TestRollbackReversesAnInterruptedActivation(t *testing.T) {
 	}
 }
 
-func TestRollbackRepairsLegacyPrivateCatalog(t *testing.T) {
+func TestUpgradeRequiresManagedInstallation(t *testing.T) {
+	t.Parallel()
+	opts := bootstrappedWithFixture(t, t.TempDir())
+	path := opts.configPath()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, path, data, 0600)
+	if err := Upgrade(opts, nil); err == nil || !strings.Contains(err.Error(), "unsupported installation layout") {
+		t.Fatalf("upgrade: %v", err)
+	}
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		t.Fatal("configuration replaced")
+	}
+}
+
+func TestUpgradeLeavesUnownedCatalogAlone(t *testing.T) {
 	t.Parallel()
 	opts := releaseFixture(t, bootstrappedWithFixture(t, t.TempDir()))
 	doc, err := loadHost(opts.configPath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	img := doc.Images[0]
-	if err := os.Remove(filepath.Join(filepath.Dir(img.Rootfs), ownershipFile)); err != nil {
+	marker := filepath.Join(filepath.Dir(doc.Images[0].Rootfs), ownershipFile)
+	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
-	}
-	for _, path := range []string{img.Kernel, img.Rootfs} {
-		if err := os.Chmod(path, 0o600); err != nil {
-			t.Fatal(err)
-		}
 	}
 	if err := Upgrade(opts, nil); err != nil {
 		t.Fatal(err)
@@ -179,8 +194,7 @@ func TestRollbackRepairsLegacyPrivateCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkRelease(t, opts, false)
-	again, err := loadHost(opts.configPath())
-	if err != nil || !catalogImageReady(again.Images[0]) {
-		t.Fatal("legacy rollback image was unusable")
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("ownership changed: %v", err)
 	}
 }

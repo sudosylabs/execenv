@@ -129,6 +129,33 @@ func TestRestartAdoptsARunningGrant(t *testing.T) {
 	}
 }
 
+func TestRestartRetiresUnrecognizedFreeze(t *testing.T) {
+	h := testHost(t, func() error { return nil }, &recordingLauncher{})
+	spec := execenv.Spec{ID: "paused", Image: "default"}
+	env, err := h.Ensure(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence := runningFence(t, env)
+	fence.FenceRevision++
+	if _, err := env.Control(t.Context(), execenv.ControlRequest{Fence: fence, State: execenv.ControlFrozen}); err != nil {
+		t.Fatal(err)
+	}
+	states, _, err := loadStates(h.cfg.WorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := states[spec.ID]
+	s.Paused = false
+	if err := saveState(h.cfg.WorkDir, s); err != nil {
+		t.Fatal(err)
+	}
+	next := restart(t, h)
+	if _, err := next.Ensure(t.Context(), spec); !errors.Is(err, execenv.ErrLost) {
+		t.Fatalf("unrecognized freeze: %v", err)
+	}
+}
+
 // A grant frozen when its host went away stays frozen, and thaws under its
 // next fence with its processes.
 func TestRestartAdoptsAFrozenGrant(t *testing.T) {

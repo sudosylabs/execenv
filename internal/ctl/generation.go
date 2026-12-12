@@ -11,12 +11,10 @@ import (
 
 	"github.com/sudosylabs/execenv/daemon"
 	"github.com/sudosylabs/execenv/internal/hostplatform"
-	"github.com/sudosylabs/execenv/isolated"
 )
 
 // Current is the only selection point. Stable executable and configuration
-// paths pass through it. A flat installation first receives equivalent
-// links to a snapshot of its unchanged files.
+// paths pass through it from the first bootstrap.
 func (o Options) releaseDir() string {
 	return filepath.Join(o.Prefix, "lib", "execenv")
 }
@@ -90,36 +88,30 @@ func syncRelease(path string, doc daemon.Config) error {
 	return hostplatform.SyncDir(filepath.Dir(path))
 }
 
-func (o Options) priorRelease(next string) (string, error) {
-	existing, err := o.selected("current")
-	if err != nil || existing != "" {
-		return existing, err
+func (o Options) releasePaths() []string {
+	return []string{o.execenvPath(), filepath.Join(o.binDir(), "execenvctl"), o.configPath()}
+}
+
+func (o Options) installedRelease() (string, error) {
+	invalid := errors.New("unsupported installation layout: expected a bootstrapped release under --prefix")
+	name, err := o.selected("current")
+	if err != nil || name == "" {
+		return "", invalid
 	}
-	cfg, err := loadHost(o.configPath())
-	if err != nil {
-		return "", err
+	dir := filepath.Join(o.releaseDir(), name)
+	if _, owned := o.ownedDirectory(dir); !owned {
+		return "", invalid
 	}
-	if err := o.repairLegacyCatalog(&cfg); err != nil {
-		return "", err
-	}
-	path, err := o.newRelease()
-	if err != nil {
-		return "", err
-	}
-	for _, name := range upgradeNames {
-		src := filepath.Join(o.binDir(), name)
-		if name == "execenvctl" && !fileExists(src) {
-			// A standalone manager may have bootstrapped the old daemon.
-			src = filepath.Join(next, name)
+	for _, path := range o.releasePaths() {
+		target, err := os.Readlink(path)
+		if err != nil || target != filepath.Join(o.releaseDir(), "current", filepath.Base(path)) {
+			return "", invalid
 		}
-		if err := installFile(src, filepath.Join(path, name), 0o755); err != nil {
-			return "", err
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			return "", invalid
 		}
 	}
-	if err := syncRelease(path, cfg); err != nil {
-		return "", err
-	}
-	return filepath.Base(path), nil
+	return name, nil
 }
 
 func replaceLink(path, dest string) error {
@@ -157,11 +149,11 @@ func (m *maintenance) selectRelease() error {
 	if !hostplatform.ReleaseName(m.Generation) || !hostplatform.ReleaseName(m.Previous) || m.Root != root {
 		return errors.New("release intent does not match installation, verify --prefix")
 	}
-	current, err := o.selected("current")
+	current, err := o.installedRelease()
 	if err != nil {
 		return err
 	}
-	if current != "" && current != m.Generation && current != m.Previous {
+	if current != m.Generation && current != m.Previous {
 		return errors.New("active release changed during publication")
 	}
 	selected := filepath.Join(root, m.Generation)
@@ -177,22 +169,6 @@ func (m *maintenance) selectRelease() error {
 	for _, img := range cfg.Images {
 		if !catalogImageReady(img) {
 			return errors.New("selected catalog is incomplete")
-		}
-	}
-	if current == "" {
-		if err := replaceLink(filepath.Join(root, "current"), m.Previous); err != nil {
-			return err
-		}
-		if err := o.boundary("legacy"); err != nil {
-			return err
-		}
-	}
-	for _, path := range []string{o.execenvPath(), filepath.Join(o.binDir(), "execenvctl"), o.configPath()} {
-		if err := replaceLink(path, filepath.Join(root, "current", filepath.Base(path))); err != nil {
-			return err
-		}
-		if err := o.boundary(filepath.Base(path)); err != nil {
-			return err
 		}
 	}
 	if err := replaceLink(filepath.Join(root, "previous"), m.Previous); err != nil {
@@ -241,12 +217,6 @@ func (m *maintenance) activate() error {
 	if err := o.boundary("activated"); err != nil {
 		return err
 	}
-	if m.Generation != "" {
-		// A legacy failed-restart flag is superseded by this acknowledgement.
-		if err := removeFile(filepath.Join(o.binDir(), ".execenv-restart-pending")); err != nil {
-			return err
-		}
-	}
 	if err := m.finish(); err != nil {
 		return err
 	}
@@ -288,37 +258,20 @@ func Rollback(opts Options, stdout io.Writer) (result error) {
 		}
 		m = &maintenance{opts, record}
 		if _, err := opts.operate(daemon.OperatorStatus); err != nil && !opts.unitActive() {
-			// The operator may have stopped a failed service in order
-			// to return to a release without startup acknowledgement.
+			// Respect an operator who stopped a failed service.
 			m.Restart = false
 		}
-		active, err := opts.selected("current")
-		if err != nil {
-			return err
-		}
-		if active == "" {
-			// The very first intent can precede creation of the legacy
-			// selector. All front paths still refer to the original files.
-			m.Generation = ""
-			m.Previous = ""
-			if err := m.finish(); err != nil {
-				return err
-			}
-			if stdout != nil {
-				fmt.Fprintln(stdout, "rollback=complete")
-			}
-			return nil
-		}
+
 	} else {
 		previous, err = opts.selected("previous")
 		if err != nil {
 			return err
 		}
-		current, err = opts.selected("current")
+		current, err = opts.installedRelease()
 		if err != nil {
 			return err
 		}
-		if previous == "" || current == "" {
+		if previous == "" {
 			return errors.New("no previous release is retained")
 		}
 		m, _, err = opts.hold()
@@ -337,73 +290,4 @@ func Rollback(opts Options, stdout io.Writer) (result error) {
 		fmt.Fprintln(stdout, "rollback=complete")
 	}
 	return nil
-}
-
-// An older manager may have installed a verified pair under umask 0077.
-// Retain a readable rollback copy without chmod on a possibly shared inode.
-func (o Options) repairLegacyCatalog(cfg *daemon.Config) error {
-	base := filepath.Join(o.State, "images")
-	for i, img := range cfg.Images {
-		if catalogAssetReady(img.Kernel) && catalogAssetReady(img.Rootfs) {
-			continue
-		}
-		dir := filepath.Dir(img.Kernel)
-		if filepath.Dir(dir) != base || filepath.Dir(img.Rootfs) != dir {
-			continue
-		}
-		if hash, owned := o.ownedDirectory(dir); !owned || hash != img.Hash {
-			continue
-		}
-		if got, err := isolated.Digest(img.Kernel, img.Rootfs); err != nil || got != img.Hash {
-			continue
-		}
-		budget, err := availableCatalogBytes(base, cfg.CatalogBytes)
-		if err != nil {
-			return err
-		}
-		stage, err := os.MkdirTemp(base, ".catalog-")
-		if err != nil {
-			return err
-		}
-		if err := o.markDirectory(stage, img.Hash); err != nil {
-			return err
-		}
-		for name, path := range map[string]string{"kernel": img.Kernel, "rootfs": img.Rootfs} {
-			if err := copyArtifact(path, filepath.Join(stage, name), budget); err != nil {
-				return err
-			}
-		}
-		img.Kernel, img.Rootfs = filepath.Join(stage, "kernel"), filepath.Join(stage, "rootfs")
-		if !catalogImageReady(img) {
-			return errors.New("cannot verify repaired rollback artifacts")
-		}
-		if err := os.Chmod(stage, 0o755); err != nil {
-			return err
-		}
-		if err := hostplatform.SyncDir(stage); err != nil {
-			return err
-		}
-		if err := hostplatform.SyncDir(base); err != nil {
-			return err
-		}
-		cfg.Images[i] = img
-	}
-	return nil
-}
-
-func copyArtifact(src, dst string, budget *catalogBudget) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return errors.New("cannot open legacy catalog file")
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(catalogWriter{out, budget}, in)
-	if err == nil {
-		err = publishMode(out)
-	}
-	return errors.Join(err, out.Close())
 }

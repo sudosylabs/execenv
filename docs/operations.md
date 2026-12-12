@@ -37,8 +37,8 @@ has its own embedded checksums.
 
 On first bootstrap use `--prefix`, `--sysconf` and `--state` for a custom
 layout. Use absolute paths. Repeat a custom `--sysconf` on every command.
-Repeat `--prefix` when maintaining a flat installation. Once migrated,
-the manager can infer the prefix from the host configuration link.
+Bootstrap installs both executables and the configuration in one selected
+generation. The manager infers the prefix from the configuration link.
 Use the same state location for all catalog commands.
 
 Bootstrap checks the device, cgroup support and effective formatter
@@ -59,27 +59,12 @@ Update absolute paths in the selected and rollback configurations,
 including `work_dir`, `operator_socket` and image paths, before restarting.
 Never leave the old and new locations serving the same inventory.
 
-## First upgrade from a flat installation
+## Upgrades
 
-The old daemon cannot enforce maintenance ownership. Take it offline for
-this first migration. Keep new placements disabled until the checks pass.
-
-```sh
-sudo ./execenvctl drain --timeout 30m
-sudo systemctl stop execenv.service
-sudo ./execenvctl upgrade --manifest-sha256 "$pin"
-sudo systemctl start execenv.service
-sudo ./execenvctl status
-```
-
-Proceed only after a successful drain. A stopped service stays stopped
-during the upgrade. In this case selection alone establishes no online
-readiness. Wait for the operator socket to answer, verify `unit=active`
-and check the authenticated client's `Ready` report and expected images
-before returning traffic. A manually managed daemon also needs an
-offline upgrade. Bring it back with its usual service supervisor.
-
-## Subsequent upgrades
+Upgrade requires a managed installation created by bootstrap. Keep the
+configuration and both executable links intact. A stopped service stays
+stopped. Start it with its usual supervisor and check the authenticated
+client's Ready report and expected images before returning traffic.
 
 For an active managed service use the desired release's standalone manager.
 
@@ -131,8 +116,7 @@ still be unavailable for new grants.
 After an interrupted update, leave the record in place. Use the same
 layout flags and run `sudo ./execenvctl upgrade` to finish the recorded
 operation from local files. Use the standalone target manager in this
-step. During the first migration the installed link may still select the
-older manager. A recovered command reports
+step. A recovered command reports
 `upgraded=recovered`. Review the selected release and repeat the original
 command if interruption preceded publication. Do not remove pending
 records manually or redirect individual binary links.
@@ -140,8 +124,7 @@ records manually or redirect individual binary links.
 On an empty host, `sudo ./execenvctl rollback` selects the retained
 release, including its configuration and catalog. It can also reverse a
 pending release activation. Review any later credential, network and
-capacity changes before returning traffic. An older daemon without
-startup acknowledgement support requires an offline rollback. If the
+capacity changes before returning traffic. If the
 unit cannot initialize, stop it before restoring the old release.
 Rollbacks do not restore changed external binaries or TLS material.
 

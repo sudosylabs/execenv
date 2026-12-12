@@ -68,7 +68,7 @@ uncertain replies, cancellation and retention.
 ## Isolation and operations
 
 See [storage](snapshot-storage.md), [host maintenance](operations.md)
-and [release evidence](release-acceptance.md) before migration.
+and [release evidence](release-acceptance.md) before deployment.
 
 | ID | Change | Regression coverage |
 |---|---|---|

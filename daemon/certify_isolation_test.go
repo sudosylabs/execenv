@@ -180,7 +180,13 @@ func startRestartableCertifyHost(t *testing.T) (*remote.Client, func()) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build execenv: %v\n%s", err, out)
 	}
+	manager := filepath.Join(root, "execenvctl")
+	build = exec.Command("go", "build", "-o", manager, "github.com/sudosylabs/execenv/cmd/execenvctl")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build manager: %v\n%s", err, out)
+	}
 	opts := ctl.Options{
+		Manager:  manager,
 		Prefix:   filepath.Join(root, "usr", "local"),
 		Sysconf:  filepath.Join(root, "etc", "execenv"),
 		State:    filepath.Join(root, "var", "lib", "execenv"),

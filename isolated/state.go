@@ -30,9 +30,8 @@ type grantState struct {
 	// recorded Spec still holds the last confirmed limits.
 	LimitsDirty bool `json:"limits_dirty,omitempty"`
 	// Paused says the machine is stopped under a confirmed freeze.
-	SnapshotReady bool    `json:"snapshot_ready,omitempty"`
-	Paused        bool    `json:"paused,omitempty"`
-	Machine       machine `json:"machine"`
+	Paused  bool    `json:"execution_paused,omitempty"`
+	Machine machine `json:"machine"`
 	// Lost marks a grant whose machine ended without a revoke; it stays
 	// lost across restarts until the caller revokes it.
 	Lost bool `json:"lost,omitempty"`

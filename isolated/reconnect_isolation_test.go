@@ -39,7 +39,7 @@ func TestLiveNetworkAndStreamsAcrossRestartAndResume(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if h.links.lease(spec.ID) != uint8(firstSubnet+guestCID(spec.ID)%subnetCount) {
+		if h.links.lease(spec.ID) != firstSubnet {
 			t.Fatal("fixture's dedicated subnet is occupied")
 		}
 		return h, env

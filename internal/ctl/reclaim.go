@@ -43,38 +43,6 @@ func (o Options) ownedDirectory(dir string) (string, bool) {
 	return hash, err == nil && ok
 }
 
-// A pre-migration catalog has no ownership file. Only a selected, verified
-// pair in the old manager's exact layout is eligible for adoption.
-func (o Options) adoptCatalog(doc daemon.Config) error {
-	for _, img := range doc.Images {
-		dir := filepath.Join(o.State, "images", img.Hash)
-		if !isolated.ValidDigest(img.Hash) || img.Kernel != filepath.Join(dir, "kernel") || img.Rootfs != filepath.Join(dir, "rootfs") {
-			continue
-		}
-		if _, err := os.Lstat(filepath.Join(dir, ownershipFile)); !errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		info, err := os.Lstat(dir)
-		if err != nil || !info.IsDir() {
-			continue
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil || len(entries) != 2 || !entries[0].Type().IsRegular() || !entries[1].Type().IsRegular() {
-			continue
-		}
-		if got, err := isolated.Digest(img.Kernel, img.Rootfs); err != nil || got != img.Hash {
-			continue
-		}
-		if err := o.markDirectory(dir, img.Hash); err != nil {
-			return errors.New("cannot record ownership of previous catalog files")
-		}
-		if err := hostplatform.SyncDir(dir); err != nil {
-			return errors.New("cannot sync previous catalog ownership")
-		}
-	}
-	return nil
-}
-
 // grants (including suspended machines) refer to exact paths. Templates
 // are identified by their source digest. Incomplete inventories defer all
 // collection instead of guessing at references during a state transition.
@@ -155,9 +123,6 @@ func (o Options) reclaim() (int, error) {
 	}
 	doc, err := loadHost(o.configPath())
 	if err != nil {
-		return 0, err
-	}
-	if err := o.adoptCatalog(doc); err != nil {
 		return 0, err
 	}
 	pins := catalogPins{map[string]bool{}, map[string]bool{}}

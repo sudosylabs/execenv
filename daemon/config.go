@@ -94,45 +94,12 @@ type Config struct {
 }
 
 // Image is one catalog entry. Memory only needs ID. Isolated grants use
-// Kernel and Rootfs. JSON may say "rootfs" or the older "path" key.
+// Kernel and Rootfs.
 type Image struct {
 	ID     string `json:"id"`
-	Kernel string `json:"kernel"`
-	Rootfs string `json:"rootfs"`
-	Hash   string `json:"hash"`
-}
-
-type imageJSON struct {
-	ID     string `json:"id"`
-	Kernel string `json:"kernel"`
-	Rootfs string `json:"rootfs"`
-	Path   string `json:"path"`
-	Hash   string `json:"hash"`
-}
-
-func (img *Image) UnmarshalJSON(data []byte) error {
-	var raw imageJSON
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	img.ID = raw.ID
-	img.Kernel = raw.Kernel
-	img.Hash = raw.Hash
-	img.Rootfs = raw.Rootfs
-	if img.Rootfs == "" {
-		img.Rootfs = raw.Path
-	}
-	return nil
-}
-
-func (img Image) MarshalJSON() ([]byte, error) {
-	type canonical struct {
-		ID     string `json:"id"`
-		Kernel string `json:"kernel,omitempty"`
-		Rootfs string `json:"rootfs,omitempty"`
-		Hash   string `json:"hash,omitempty"`
-	}
-	return json.Marshal(canonical{ID: img.ID, Kernel: img.Kernel, Rootfs: img.Rootfs, Hash: img.Hash})
+	Kernel string `json:"kernel,omitempty"`
+	Rootfs string `json:"rootfs,omitempty"`
+	Hash   string `json:"hash,omitempty"`
 }
 
 // Load reads and validates a JSON config file. It does not listen and does

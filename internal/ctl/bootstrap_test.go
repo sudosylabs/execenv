@@ -266,6 +266,8 @@ func testOpts(t *testing.T, root string) Options {
 	if err := os.MkdirAll(bindir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	manager := filepath.Join(root, "fixture-manager")
+	mustWrite(t, manager, linuxAMD64ELF("initial manager"), 0o755)
 	execenvBin := filepath.Join(bindir, "execenv")
 	for _, name := range []string{"execenv", runtimeName, supervisorName, mkfsName} {
 		body := []byte("#!/bin/sh\n")
@@ -291,6 +293,7 @@ func testOpts(t *testing.T, root string) Options {
 		Listen:   "127.0.0.1:8443",
 		Capacity: daemon.Resources{CPUMillis: 8000, MemoryBytes: 4 << 30, DiskBytes: 16 << 30},
 		Execenv:  execenvBin,
+		Manager:  manager,
 		Mkfs:     filepath.Join(bindir, mkfsName),
 		NoStart:  true,
 		NoFetch:  true,

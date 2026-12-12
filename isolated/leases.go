@@ -58,14 +58,13 @@ func (p *subnetPool) release(id execenv.ID) {
 	}
 }
 
-// Reuse the legacy choice first for a fresh grant. A restored machine
-// can use only its exact retained subnet, including after a failed thaw.
+// A restored machine can use only its retained subnet, including after a failed thaw.
 func (h *Host) setupNetwork(id execenv.ID, dests []string) (*netAttach, error) {
 	if octet := h.links.lease(id); octet != 0 {
 		return h.attach.Setup(planSubnet(id, octet, nil), dests)
 	}
 	for i := range subnetCount {
-		octet := uint8(firstSubnet + (int(guestCID(id)%subnetCount)+i)%subnetCount)
+		octet := uint8(firstSubnet + i)
 		if !h.links.claim(id, octet) {
 			continue
 		}
@@ -81,8 +80,7 @@ func (h *Host) setupNetwork(id execenv.ID, dests []string) (*netAttach, error) {
 	return nil, execenv.ErrNetwork
 }
 
-// Recover the leases before any new admission, including older suspended
-// records which had no machine descriptor and used the fixed address.
+// Recover every live lease before admitting new grants.
 func (p *subnetPool) recover(states map[execenv.ID]grantState) error {
 	for id, s := range states {
 		if s.Spec.Network != execenv.NetworkAllowlist || s.Lost || s.Restoring || s.Receipt.State == execenv.ControlRevoked {
@@ -90,7 +88,7 @@ func (p *subnetPool) recover(states map[execenv.ID]grantState) error {
 		}
 		octet := s.Subnet
 		if octet == 0 {
-			octet = uint8(firstSubnet + guestCID(id)%subnetCount)
+			return fmt.Errorf("%w: missing saved network lease", execenv.ErrNetwork)
 		}
 		want := planSubnet(id, octet, nil)
 		if saved := s.Machine.Net; saved != nil && (saved.GuestIP != want.GuestIP || saved.HostIP != want.HostIP || saved.Prefix != want.Prefix || saved.MAC != want.MAC || saved.Dev != want.Dev) {

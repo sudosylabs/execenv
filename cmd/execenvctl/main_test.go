@@ -86,7 +86,11 @@ func TestBootstrapCommandRejectsARegularFileAsDevice(t *testing.T) {
 func TestRestartingCommandsTakeForceAndDrainExists(t *testing.T) {
 	t.Parallel()
 	root := newRoot()
-	for _, name := range []string{"install", "remove", "upgrade"} {
+	root.SetArgs([]string{"upgrade", "--force"})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "unknown flag") {
+		t.Fatalf("upgrade --force: %v", err)
+	}
+	for _, name := range []string{"install", "remove"} {
 		cmd, _, err := root.Find([]string{name})
 		if err != nil || cmd.Name() != name {
 			t.Fatalf("%s: %v", name, err)

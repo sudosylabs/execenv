@@ -9,20 +9,10 @@ import (
 	"github.com/sudosylabs/execenv"
 )
 
-func collidingIDs() (execenv.ID, execenv.ID) {
-	const first execenv.ID = "first"
-	for i := 0; ; i++ {
-		id := execenv.ID(fmt.Sprintf("other-%d", i))
-		if guestCID(first)%subnetCount == guestCID(id)%subnetCount && guestCID(first) != guestCID(id) {
-			return first, id
-		}
-	}
-}
-
 func TestSubnetLeaseSurvivesSuspensionAndRestart(t *testing.T) {
 	h := testHost(t, func() error { return nil }, &recordingLauncher{})
 	h.cfg.Allow = []string{"192.0.2.1"}
-	first, second := collidingIDs()
+	const first, second execenv.ID = "first", "second"
 	spec := func(id execenv.ID) execenv.Spec {
 		return execenv.Spec{ID: id, Image: "default", Network: execenv.NetworkAllowlist}
 	}
@@ -35,7 +25,7 @@ func TestSubnetLeaseSurvivesSuspensionAndRestart(t *testing.T) {
 	}
 	firstLease, secondLease := h.links.lease(first), h.links.lease(second)
 	if firstLease == 0 || secondLease == 0 || firstLease == secondLease {
-		t.Fatal("colliding grants share a lease")
+		t.Fatal("distinct grants share a lease")
 	}
 	fence := runningFence(t, env)
 	fence.FenceRevision++
@@ -129,17 +119,17 @@ func TestFreshAdmissionSkipsBusySubnetButRestoreKeepsLease(t *testing.T) {
 	}
 }
 
-func TestRecoveryKeepsLegacySubnetOrRejectsConflictingState(t *testing.T) {
-	first, second := collidingIDs()
-	legacy := grantState{Spec: execenv.Spec{ID: first, Network: execenv.NetworkAllowlist}, Suspended: true}
+func TestRecoveryRequiresDistinctSavedSubnets(t *testing.T) {
+	const first, second execenv.ID = "first", "second"
+	saved := grantState{Spec: execenv.Spec{ID: first, Network: execenv.NetworkAllowlist}, Suspended: true}
 	var links subnetPool
-	if err := links.recover(map[execenv.ID]grantState{first: legacy}); err != nil || links.lease(first) != uint8(firstSubnet+guestCID(first)%subnetCount) {
-		t.Fatalf("legacy lease: %v", err)
+	if err := links.recover(map[execenv.ID]grantState{first: saved}); !errors.Is(err, execenv.ErrNetwork) {
+		t.Fatalf("missing lease: %v", err)
 	}
-	other := legacy
+	saved.Subnet = firstSubnet
+	other := saved
 	other.Spec.ID = second
-	var collision subnetPool
-	if err := collision.recover(map[execenv.ID]grantState{first: legacy, second: other}); !errors.Is(err, execenv.ErrNetwork) {
+	if err := links.recover(map[execenv.ID]grantState{first: saved, second: other}); !errors.Is(err, execenv.ErrNetwork) {
 		t.Fatalf("duplicate lease: %v", err)
 	}
 }

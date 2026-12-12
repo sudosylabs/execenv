@@ -18,7 +18,7 @@ at that revision or an older revision conflicts.
 | Vacant, Ensure | Reserve capacity and address, start and verify, persist identity, publish the environment and start observers | Release provisional resources only after cleanup. Concurrent identical requests share the result. |
 | Running, higher running revision | Save intent, advance the guest fence under the publication lock, save confirmation | Reconcile an unconfirmed revision before continuing. Earlier staged bodies must revalidate before publishing. |
 | Running, freeze | Save intent, close gates, quiesce guest, pause execution and confirm stopped threads, save confirmation | Leave the gate closed on failure. Retry control to complete the effect. Idle freeze retains the revision. |
-| Confirmed frozen, idle suspend | Reserve storage, save memory with virtual CPUs paused, publish suspended state, stop the monitor and return compute | Preserve disk and address reservations. A failed save stays frozen. Legacy signal-only pauses require a thaw and fresh freeze before saving. |
+| Confirmed frozen, idle suspend | Reserve storage, save memory with virtual CPUs paused, publish suspended state, stop the monitor and return compute | Preserve disk and address reservations. A failed save stays frozen. |
 | Suspended, running | Reserve compute, prepare the saved machine, durably record its identity and restoration in progress before allowing execution | Before that checkpoint the saved pair is reusable. After it, never replay the saved memory against a possibly advanced disk. An ambiguous restart becomes lost. |
 | Frozen or restoring, running | Resume behind closed local gates, advance guest fence, restore the guest clock and reopen, reconcile processes, persist confirmation, publish local availability | On failed confirmation, close gates, request quiescence and pause again. Attempt stop if pause fails. Rewrite unconfirmed intent because replacement may have succeeded before a sync failure. |
 | Occupied, revoke or wall expiry | Serialize terminal intent, stop, clear storage, release reservations and retire the epoch | A wall deadline latches before cleanup and forces a stop attempt even if intent persistence fails. Retry retirement with backoff. A failed manual revoke leaves the deadline armed. |
@@ -30,7 +30,7 @@ ownership before cleanup. It adopts compatible confirmed machines and
 independently handles reusable suspended state, revoked state and loss.
 Only after rebuilding the inventory does it start timers and link
 observers. See [storage accounting](snapshot-storage.md) and
-[maintenance and migration](operations.md).
+[maintenance and recovery](operations.md).
 
 ## Ownership and ordering
 

@@ -116,9 +116,6 @@ func Remove(opts Options, id string, stdout io.Writer) error {
 		kept = append(kept, img)
 	}
 	if dropped != nil {
-		if err := opts.adoptCatalog(doc); err != nil {
-			return err
-		}
 		next := doc
 		next.Images = kept
 		if err := opts.publishCatalog(doc, next, id); err != nil {

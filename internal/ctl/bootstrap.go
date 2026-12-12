@@ -52,6 +52,7 @@ type Options struct {
 	// fields keep the measurement, or what an earlier bootstrap wrote.
 	Capacity daemon.Resources
 	Execenv  string
+	Manager  string // Defaults to the running execenvctl binary.
 	// Mkfs is the ext4 formatter for workspace disks. Empty looks it up on
 	// PATH.
 	Mkfs           string
@@ -192,6 +193,20 @@ func Bootstrap(opts Options, stdout io.Writer) (result error) {
 	if !reflect.DeepEqual(current, existing) || (err != nil && !(first && errors.Is(err, os.ErrNotExist))) {
 		return wrap("bootstrap", errors.New("configuration changed during preflight, retry bootstrap"))
 	}
+	if !first {
+		if _, err := opts.installedRelease(); err != nil {
+			return err
+		}
+		if opts.Execenv != "" && !sameFile(opts.Execenv, opts.execenvPath()) {
+			digest, err := fileSHA256(opts.Execenv)
+			if err != nil || !fileMatches(opts.execenvPath(), digest) {
+				return errors.New("use upgrade to replace a managed release")
+			}
+		}
+		if err := requireLinuxAMD64(opts.execenvPath()); err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(opts.binDir(), 0o755); err != nil {
 		return wrap("bootstrap", err)
 	}
@@ -235,9 +250,6 @@ func Bootstrap(opts Options, stdout io.Writer) (result error) {
 				return wrap("bootstrap runtime", err)
 			}
 		}
-	}
-	if err := installExecenv(opts); err != nil {
-		return err
 	}
 	if m != nil && !starting {
 		m.Phase = hostplatform.Publishing
@@ -309,21 +321,54 @@ func findMkfs(opts Options) (string, error) {
 	return found, nil
 }
 
-func installExecenv(opts Options) error {
-	if target, err := os.Readlink(opts.execenvPath()); err == nil && target == filepath.Join(opts.releaseDir(), "current", execenvName) {
-		if opts.Execenv != "" && !sameFile(opts.Execenv, opts.execenvPath()) {
-			return errors.New("use upgrade to replace a managed release")
+func (opts Options) installInitial(doc daemon.Config) error {
+	manager := opts.Manager
+	if manager == "" {
+		var err error
+		manager, err = os.Executable()
+		if err != nil {
+			return err
 		}
-		return requireLinuxAMD64(opts.execenvPath())
 	}
-	if opts.Execenv != "" {
-		if err := requireLinuxAMD64(opts.Execenv); err != nil {
-			return wrap("bootstrap", err)
+	stage, err := opts.newRelease()
+	if err != nil {
+		return err
+	}
+	// Before publication the stage is disposable. Once the selector
+	// rename starts, even a sync error may leave it in use.
+	publishing := false
+	defer func() {
+		if !publishing {
+			_ = os.RemoveAll(stage)
 		}
-		return installFile(opts.Execenv, opts.execenvPath(), 0o755)
+	}()
+	if err := installFile(manager, filepath.Join(stage, "execenvctl"), 0o755); err != nil {
+		return err
 	}
-	if executable(opts.execenvPath()) {
-		return requireLinuxAMD64(opts.execenvPath())
+	if err := opts.installExecenv(filepath.Join(stage, execenvName)); err != nil {
+		return err
+	}
+	if err := syncRelease(stage, doc); err != nil {
+		return err
+	}
+	publishing = true
+	selector := filepath.Join(opts.releaseDir(), "current")
+	if err := replaceLink(selector, filepath.Base(stage)); err != nil {
+		return err
+	}
+	// Install the config link last. A retry can still finish a first install
+	// interrupted while publishing either executable.
+	for _, path := range opts.releasePaths() {
+		if err := replaceLink(path, filepath.Join(selector, filepath.Base(path))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (opts Options) installExecenv(dest string) error {
+	if opts.Execenv != "" || executable(opts.execenvPath()) {
+		return installFile(cmp.Or(opts.Execenv, opts.execenvPath()), dest, 0o755)
 	}
 	if opts.NoFetch {
 		return fmt.Errorf("offline bootstrap needs --execenv with a Linux amd64 daemon")
@@ -340,19 +385,7 @@ func installExecenv(opts Options) error {
 	if !ok {
 		return fmt.Errorf("%s missing from %s", execenvName, checksumName)
 	}
-	stage, err := os.MkdirTemp(opts.binDir(), ".bootstrap-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(stage)
-	item := stagedFile{name: execenvName, dest: opts.execenvPath(), tmp: filepath.Join(stage, execenvName), want: want}
-	if err := stageReleaseBinary(base, item); err != nil {
-		return err
-	}
-	if err := os.Rename(item.tmp, item.dest); err != nil {
-		return err
-	}
-	return hostplatform.SyncDir(opts.binDir())
+	return stageReleaseBinary(base, stagedFile{name: execenvName, tmp: dest, want: want})
 }
 
 func executable(path string) bool {
@@ -406,6 +439,7 @@ func writeHostConfig(opts Options, mkfs string, pair runtimePair, existing daemo
 	if first {
 		doc.Network = networkNone
 		doc.Allow = nil
+		return opts.installInitial(doc)
 	}
 	return daemon.Save(opts.configPath(), doc)
 }

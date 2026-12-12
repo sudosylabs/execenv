@@ -40,8 +40,6 @@ in its saved state. A conflict with another host interface prevents
 thaw until that conflict is resolved. Retirement returns the lease to
 the pool after cleanup succeeds.
 
-Recovery reconstructs leases before granting new addresses. Older
-records use the original deterministic address. If two retained records
-claim the same address, startup fails with a network error and preserves
-the records. Resolve conflicting grants under the original deployment
-before migration.
+Recovery reconstructs leases before granting new addresses. A missing
+lease or conflicting claims stop recovery with a network error and
+preserve the records.

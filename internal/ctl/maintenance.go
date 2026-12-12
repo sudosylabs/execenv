@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"time"
 
@@ -62,12 +61,8 @@ func (o Options) hold() (*maintenance, daemon.OperatorReply, error) {
 	defer cancel()
 	reply, err := daemon.HoldAdmission(ctx, o.socketPath(), m.Owner)
 	if err != nil || reply.State != daemon.DrainDrained && reply.State != daemon.DrainDraining {
-		// An older daemon cannot protect admission. It must migrate offline.
 		if err == nil {
 			err = errors.New("daemon did not hold admission")
-		}
-		if reply.Error != "" {
-			return nil, empty, errors.Join(fmt.Errorf("drain and stop the daemon before migrating: %w", err), m.Clear(o.configPath()))
 		}
 		return nil, empty, errors.Join(err, m.finish())
 	}

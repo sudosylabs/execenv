@@ -45,7 +45,8 @@ func (h *Host) recover(ctx context.Context) (result error) {
 			continue
 		}
 		if inst, err := h.launch.Adopt(ctx, s.Machine); err == nil {
-			if s.Lost || s.Restoring || s.Suspended || !s.Receipt.Confirmed || s.Receipt.State == execenv.ControlRevoked ||
+			if s.Lost || s.Restoring || s.Suspended || s.Paused != (s.Receipt.State == execenv.ControlFrozen) ||
+				!s.Receipt.Confirmed || s.Receipt.State == execenv.ControlRevoked ||
 				!preservesNetworkPolicy(s.Spec.Network, s.Machine.Net, h.cfg.Allow) {
 				stopCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 				err := inst.Stop(stopCtx)
@@ -221,8 +222,6 @@ func (h *Host) adopt(ctx context.Context, s grantState, inst instance) error {
 		env.procs.Freeze()
 	}
 	if s.Paused {
-		// Older hosts only stopped the monitor. Never continue one to take a snapshot.
-		env.legacyPause = !s.SnapshotReady
 		env.adoptPending = true
 	} else {
 		if err := env.dial(ctx); err != nil {
@@ -346,7 +345,7 @@ func (e *environment) snapshotState(receipt execenv.ControlReceipt) grantState {
 	defer e.mu.Unlock()
 	s := grantState{
 		Spec: e.spec, BootImage: e.image, Epoch: e.control.Epoch(), Receipt: receipt,
-		Started: e.started, SnapshotReady: e.paused && !e.legacyPause, Paused: e.paused, Suspended: e.suspended, Lost: e.lost,
+		Started: e.started, Paused: e.paused, Suspended: e.suspended, Lost: e.lost,
 		LimitsDirty: e.limitsDirty, Subnet: e.host.links.lease(e.id),
 	}
 	if e.inst != nil {

@@ -119,7 +119,7 @@ func TestLoadIsolatedRejectsMalformedHash(t *testing.T) {
 		"security": "insecure_local",
 		"adapter": "isolated",
 		"work_dir": "/tmp/execenv",
-		"images": [{"id": "default", "kernel": "vmlinux", "path": "rootfs.ext4", "hash": "nope"}],
+		"images": [{"id": "default", "kernel": "vmlinux", "rootfs": "rootfs.ext4", "hash": "nope"}],
 		"capacity": {"cpu_millis": 2000, "memory_bytes": 1073741824, "disk_bytes": 4294967296}
 	}`))
 	if err == nil {
@@ -135,7 +135,7 @@ func TestLoadIsolatedRequiresImageHash(t *testing.T) {
 		"security": "insecure_local",
 		"adapter": "isolated",
 		"work_dir": "/tmp/execenv",
-		"images": [{"id": "default", "kernel": "vmlinux", "path": "rootfs.ext4"}],
+		"images": [{"id": "default", "kernel": "vmlinux", "rootfs": "rootfs.ext4"}],
 		"capacity": {"cpu_millis": 2000, "memory_bytes": 1073741824, "disk_bytes": 4294967296}
 	}`))
 	if err == nil {
@@ -150,7 +150,7 @@ func TestLoadIsolatedRequiresWorkDir(t *testing.T) {
 		"token": "secret",
 		"security": "insecure_local",
 		"adapter": "isolated",
-		"images": [{"id": "default", "kernel": "vmlinux", "path": "rootfs.ext4", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+		"images": [{"id": "default", "kernel": "vmlinux", "rootfs": "rootfs.ext4", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
 		"capacity": {"cpu_millis": 2000, "memory_bytes": 1073741824, "disk_bytes": 4294967296}
 	}`))
 	if err != nil {
@@ -324,7 +324,7 @@ func TestSaveRejectsInvalidLeavesFile(t *testing.T) {
 	}
 }
 
-func TestSaveEmitsRootfsNotPath(t *testing.T) {
+func TestLoadRequiresRootfs(t *testing.T) {
 	t.Parallel()
 	path := writeConfig(t, `{
 		"listen": "127.0.0.1:0",
@@ -333,6 +333,22 @@ func TestSaveEmitsRootfsNotPath(t *testing.T) {
 		"adapter": "isolated",
 		"work_dir": "/tmp/execenv",
 		"images": [{"id": "default", "kernel": "vmlinux", "path": "disk.ext4", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+		"capacity": {"cpu_millis": 2000, "memory_bytes": 1073741824, "disk_bytes": 4294967296}
+	}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("missing rootfs accepted")
+	}
+}
+
+func TestSaveEmitsRootfsNotPath(t *testing.T) {
+	t.Parallel()
+	path := writeConfig(t, `{
+		"listen": "127.0.0.1:0",
+		"token": "secret",
+		"security": "insecure_local",
+		"adapter": "isolated",
+		"work_dir": "/tmp/execenv",
+		"images": [{"id": "default", "kernel": "vmlinux", "rootfs": "disk.ext4", "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
 		"capacity": {"cpu_millis": 2000, "memory_bytes": 1073741824, "disk_bytes": 4294967296}
 	}`)
 	cfg, err := Load(path)

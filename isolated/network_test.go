@@ -22,6 +22,10 @@ func allows(allow []net.IPNet, ip net.IP) bool {
 	return false
 }
 
+func planAttach(id execenv.ID, allow []net.IPNet) netAttach {
+	return planSubnet(id, firstSubnet, allow)
+}
+
 func TestParseAllowAcceptsIPv4Only(t *testing.T) {
 	t.Parallel()
 	got, err := parseAllow([]string{"10.0.0.1", "192.168.0.0/16"})

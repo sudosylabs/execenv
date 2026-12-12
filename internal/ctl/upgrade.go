@@ -39,10 +39,11 @@ func Upgrade(opts Options, stdout io.Writer) (result error) {
 	if err := opts.requireIdle(); err != nil {
 		return err
 	}
-	if err := opts.checkUpgrade(); err != nil {
+	current, err := opts.installedRelease()
+	if err != nil {
 		return wrap("upgrade", err)
 	}
-	if err := os.MkdirAll(opts.binDir(), 0o755); err != nil {
+	if err := opts.checkUpgrade(); err != nil {
 		return wrap("upgrade", err)
 	}
 	base, err := opts.releaseBase()
@@ -58,7 +59,7 @@ func Upgrade(opts Options, stdout io.Writer) (result error) {
 		return err
 	}
 	doc, err := loadHost(opts.configPath())
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return err
 	}
 	opts.catalogBytes = doc.CatalogBytes
@@ -133,12 +134,7 @@ func Upgrade(opts Options, stdout io.Writer) (result error) {
 		doc.Images[i] = next
 		images = append(images, entry.ID)
 	}
-	legacy := filepath.Join(opts.binDir(), ".execenv-restart-pending")
-	current, err := opts.selected("current")
-	if err != nil {
-		return err
-	}
-	if current != "" && len(need) == 0 && len(images) == 0 && !runtimeChanged && !fileExists(legacy) {
+	if len(need) == 0 && len(images) == 0 && !runtimeChanged {
 		if stdout != nil {
 			fmt.Fprintln(stdout, "upgraded=already current")
 		}
@@ -158,12 +154,8 @@ func Upgrade(opts Options, stdout io.Writer) (result error) {
 	if err := opts.checkUpgrade(); err != nil {
 		return wrap("upgrade", err)
 	}
-	previous, err := opts.priorRelease(stage)
-	if err != nil {
-		return wrap("upgrade", err)
-	}
 	keepStage = true
-	if err := m.publish(filepath.Base(stage), previous); err != nil {
+	if err := m.publish(filepath.Base(stage), current); err != nil {
 		return wrap("upgrade", err)
 	}
 	if stdout != nil {

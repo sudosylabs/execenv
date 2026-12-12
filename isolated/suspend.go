@@ -39,7 +39,6 @@ func (e *environment) suspend(ctx context.Context, done execenv.ControlReceipt) 
 	e.mu.Lock()
 	inst, client := e.inst, e.client
 	s, ok := inst.(saver)
-	ok = ok && !e.legacyPause
 	e.mu.Unlock()
 	if !ok {
 		return nil

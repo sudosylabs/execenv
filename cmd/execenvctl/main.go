@@ -180,7 +180,6 @@ func newUpgrade(opts *ctl.Options) *cobra.Command {
 			return ctl.Upgrade(*opts, cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().BoolVar(&opts.Force, "force", false, "retained for compatibility, upgrades always require an empty host")
 	return cmd
 }
 
