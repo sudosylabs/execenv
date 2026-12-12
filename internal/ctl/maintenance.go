@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/sudosylabs/execenv/daemon"
@@ -19,6 +20,9 @@ type maintenance struct {
 }
 
 func (o Options) requireIdle() error {
+	if prefix := o.managedPrefix(); prefix != "" && filepath.Clean(o.Prefix) != prefix {
+		return errors.New("configured release belongs to a different --prefix")
+	}
 	m, err := hostplatform.ReadMaintenance(o.configPath())
 	if err != nil {
 		return err
@@ -78,13 +82,16 @@ func (m *maintenance) finish() error {
 	if err := m.Save(o.configPath()); err != nil {
 		return err
 	}
+	if err := o.boundary("confirmed"); err != nil {
+		return err
+	}
 	if _, err := o.operate(daemon.OperatorStatus); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if _, err := daemon.ReleaseAdmission(ctx, o.socketPath(), m.Owner, m.Reopen); err != nil {
 			return err
 		}
-	} else if o.unitActive() {
+	} else if m.Restart || o.unitActive() {
 		return err
 	}
 	return m.Clear(o.configPath())
@@ -145,8 +152,15 @@ func (o Options) recoverMaintenance() (bool, error) {
 	}
 	m := &maintenance{o, record}
 	if m.Phase == hostplatform.Publishing {
-		if err := m.restart(); err != nil {
-			return true, err
+		return true, m.activate()
+	}
+	if m.Phase == hostplatform.Holding {
+		if _, err := o.operate(daemon.OperatorStatus); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if _, err := daemon.HoldAdmission(ctx, o.socketPath(), m.Owner); err != nil {
+				return true, err
+			}
 		}
 	}
 	return true, m.finish()

@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -170,6 +171,10 @@ func Save(path string, cfg Config) error {
 		return execenv.Error("config", execenv.ErrInvalid)
 	}
 	raw = append(raw, '\n')
+	path, _, err = selectedConfig(path)
+	if err != nil {
+		return execenv.Error("config", err)
+	}
 	file, err := os.CreateTemp(filepath.Dir(path), ".host-config-")
 	if err != nil {
 		return execenv.Error("config", err)
@@ -316,4 +321,28 @@ func (cfg Config) redacted() string {
 	total := cfg.totals()
 	return fmt.Sprintf("listen=%s adapter=%s isolation=%s security=%s cpu_millis=%d memory_bytes=%d disk_bytes=%d images=%d",
 		cfg.Listen, cfg.Adapter, cfg.isolation(), cfg.Security, total.CPUMillis, total.MemoryBytes, total.DiskBytes, len(cfg.Images))
+}
+
+// selectedConfig resolves the manager's pointer exactly once. Configuration
+// updates then rename within one release, preserving the stable front link.
+func selectedConfig(path string) (string, string, error) {
+	dest, err := os.Readlink(path)
+	if err != nil {
+		info, statErr := os.Lstat(path)
+		if errors.Is(statErr, os.ErrNotExist) || statErr == nil && info.Mode().IsRegular() {
+			return path, "", nil
+		}
+		return "", "", err
+	}
+	selector := filepath.Dir(dest)
+	root := filepath.Dir(selector)
+	if !filepath.IsAbs(dest) || filepath.Base(root) != "execenv" || filepath.Base(filepath.Dir(root)) != "lib" ||
+		filepath.Base(dest) != "host.json" || filepath.Base(selector) != "current" {
+		return path, "", nil
+	}
+	name, err := os.Readlink(selector)
+	if err != nil || !hostplatform.ReleaseName(name) {
+		return "", "", errors.New("invalid active host generation")
+	}
+	return filepath.Join(root, name, "host.json"), name, nil
 }

@@ -5,7 +5,8 @@
 //	execenvctl list
 //	execenvctl remove <id> [--force]
 //	execenvctl status
-//	execenvctl upgrade [--force]
+//	execenvctl upgrade
+//	execenvctl rollback
 //	execenvctl drain [--timeout 15m]
 //	execenvctl undrain
 //
@@ -45,6 +46,9 @@ func newRoot() *cobra.Command {
 		SilenceErrors: true,
 		Version:       execenv.Release,
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			if !cmd.Flags().Changed("prefix") {
+				opts.Prefix = ""
+			}
 			if !cmd.Flags().Changed("state") {
 				opts.State = ""
 			}
@@ -62,6 +66,12 @@ func newRoot() *cobra.Command {
 	root.AddCommand(newRemove(&opts))
 	root.AddCommand(newStatus(&opts))
 	root.AddCommand(newUpgrade(&opts))
+	root.AddCommand(&cobra.Command{
+		Use: "rollback", Short: "Reactivate the retained previous release on an empty host",
+		Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+			return ctl.Rollback(opts, cmd.OutOrStdout())
+		},
+	})
 	root.AddCommand(newDrain(&opts))
 	root.AddCommand(newUndrain(&opts))
 	return root
@@ -164,7 +174,7 @@ func newUpgrade(opts *ctl.Options) *cobra.Command {
 			return ctl.Upgrade(*opts, cmd.OutOrStdout())
 		},
 	}
-	forceFlag(cmd, opts)
+	cmd.Flags().BoolVar(&opts.Force, "force", false, "retained for compatibility, upgrades always require an empty host")
 	return cmd
 }
 

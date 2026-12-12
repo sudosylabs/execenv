@@ -87,9 +87,7 @@ func (o Options) publishCatalog(before, after daemon.Config, removing string) (r
 			return fmt.Errorf("%w: live grants were started from %s; revoke them first", errImageInUse, removing)
 		}
 		if reply.State == "" {
-			safe := o
-			safe.Force = false
-			if _, err := safe.checkUpgrade(false); err != nil {
+			if err := o.checkUpgrade(); err != nil {
 				return err
 			}
 		}

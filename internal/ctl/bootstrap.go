@@ -62,16 +62,15 @@ type Options struct {
 	ManifestSHA256 string
 	// Reload, if set, replaces the systemd reload after catalog changes.
 	Reload func() error
-	// Force restarts a daemon whose grants do not survive a restart even
-	// while it holds some, destroying
-	// them. Without it install, remove and upgrade refuse to restart a
-	// daemon that holds grants.
+	// Force allows catalog updates to restart a daemon with non-durable
+	// grants. Release changes always require an empty host.
 	Force bool
 	// UnitActive, if set, replaces asking systemd whether the unit runs.
 	UnitActive   func() bool
 	checkDevice  func(string) error
 	checkCgroups func() error
 	readyTimeout time.Duration
+	afterPublish func(string) error
 }
 
 // Defaults returns the system-wide install layout.
@@ -93,11 +92,11 @@ func (o Options) resolved() Options {
 	if out.checkCgroups == nil {
 		out.checkCgroups = hostplatform.CheckCgroups
 	}
-	if out.Prefix == "" {
-		out.Prefix = defaultPrefix
-	}
 	if out.Sysconf == "" {
 		out.Sysconf = defaultSysconf
+	}
+	if out.Prefix == "" {
+		out.Prefix = cmp.Or(out.managedPrefix(), defaultPrefix)
 	}
 	if out.State == "" {
 		out.State = defaultState
@@ -230,9 +229,7 @@ func Bootstrap(opts Options, stdout io.Writer) (result error) {
 		}
 		defer m.abort(&result)
 		if changed {
-			safe := opts
-			safe.Force = false
-			if _, err := safe.checkUpgrade(false); err != nil {
+			if err := opts.checkUpgrade(); err != nil {
 				return wrap("bootstrap runtime", err)
 			}
 		}
@@ -302,6 +299,12 @@ func findMkfs(opts Options) (string, error) {
 }
 
 func installExecenv(opts Options) error {
+	if target, err := os.Readlink(opts.execenvPath()); err == nil && target == filepath.Join(opts.releaseDir(), "current", execenvName) {
+		if opts.Execenv != "" && !sameFile(opts.Execenv, opts.execenvPath()) {
+			return errors.New("use upgrade to replace a managed release")
+		}
+		return requireLinuxAMD64(opts.execenvPath())
+	}
 	if opts.Execenv != "" {
 		if err := requireLinuxAMD64(opts.Execenv); err != nil {
 			return wrap("bootstrap", err)

@@ -22,7 +22,7 @@ var upgradeNames = []string{execenvName, "execenvctl"}
 // agent matches, then restarts a running daemon once. The host token and
 // TLS files are not touched. An upgrade requires an empty host because
 // releases can change the guest protocol or the boot artifacts.
-func Upgrade(opts Options, stdout io.Writer) error {
+func Upgrade(opts Options, stdout io.Writer) (result error) {
 	opts = opts.resolved()
 	lock, err := opts.lockConfig()
 	if err != nil {
@@ -35,7 +35,10 @@ func Upgrade(opts Options, stdout io.Writer) error {
 		}
 		return wrap("upgrade", err)
 	}
-	if _, err := opts.checkUpgrade(false); err != nil {
+	if err := opts.requireIdle(); err != nil {
+		return err
+	}
+	if err := opts.checkUpgrade(); err != nil {
 		return wrap("upgrade", err)
 	}
 	if err := os.MkdirAll(opts.binDir(), 0o755); err != nil {
@@ -62,7 +65,7 @@ func Upgrade(opts Options, stdout io.Writer) error {
 			return wrap("upgrade", fmt.Errorf("installed image %s missing from this release", image.ID))
 		}
 	}
-	stage, err := os.MkdirTemp(opts.binDir(), ".upgrade-")
+	stage, err := opts.newRelease()
 	if err != nil {
 		return wrap("upgrade", err)
 	}
@@ -79,7 +82,13 @@ func Upgrade(opts Options, stdout io.Writer) error {
 			return wrap("upgrade", fmt.Errorf("%s missing from %s", name, checksumName))
 		}
 		dest := filepath.Join(opts.binDir(), name)
-		if fileMatches(dest, want) {
+		if fileMatches(dest, want) && executable(dest) {
+			if err := installFile(dest, filepath.Join(stage, name), 0o755); err != nil {
+				return err
+			}
+			if err := verifyChecksum(filepath.Join(stage, name), want); err != nil {
+				return err
+			}
 			continue
 		}
 		need = append(need, stagedFile{name: name, dest: dest, tmp: filepath.Join(stage, name), want: want})
@@ -114,99 +123,51 @@ func Upgrade(opts Options, stdout io.Writer) error {
 		doc.Images[i] = next
 		images = append(images, entry.ID)
 	}
-	marker := filepath.Join(opts.binDir(), ".execenv-restart-pending")
-	markerBody, err := os.ReadFile(marker)
-	pending := err == nil
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return wrap("upgrade", err)
+	legacy := filepath.Join(opts.binDir(), ".execenv-restart-pending")
+	current, err := opts.selected("current")
+	if err != nil {
+		return err
 	}
-	if len(need) == 0 && len(images) == 0 && !runtimeChanged && !pending {
+	if current != "" && len(need) == 0 && len(images) == 0 && !runtimeChanged && !fileExists(legacy) {
 		if stdout != nil {
 			fmt.Fprintln(stdout, "upgraded=already current")
 		}
 		return nil
 	}
-	safe := opts
-	if runtimeChanged {
-		if _, err := opts.runtimeActivation(); err != nil {
-			return err
-		}
-		safe.Force = false
+	if doc.OperatorSocket == "" {
+		return wrap("upgrade", errors.New("rerun bootstrap to configure the operator socket"))
 	}
-	drained, err := safe.checkUpgrade(true)
+	if err := syncRelease(stage, doc); err != nil {
+		return err
+	}
+	m, _, err := opts.hold()
 	if err != nil {
-		if drained && !pending {
-			_, _ = opts.operate(daemon.OperatorUndrain)
-		}
 		return wrap("upgrade", err)
 	}
-	if drained {
-		defer func() {
-			// A pending publication or restart must remain drained.
-			if _, err := os.Stat(marker); errors.Is(err, os.ErrNotExist) {
-				_, _ = opts.operate(daemon.OperatorUndrain)
-			}
-		}()
+	defer m.abort(&result)
+	if err := opts.checkUpgrade(); err != nil {
+		return wrap("upgrade", err)
 	}
-	for i := range need {
-		item := &need[i]
-		backup := item.tmp + ".before"
-		if err := os.Link(item.dest, backup); err == nil {
-			item.backup = backup
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return wrap("upgrade", err)
-		}
-	}
-	if !pending {
-		if opts.unitActive() {
-			markerBody = []byte("restart\n")
-		}
-		if err := os.WriteFile(marker, markerBody, 0o600); err != nil {
-			return wrap("upgrade", err)
-		}
-	}
-	published := 0
-	restore := func(err error) error {
-		rollback := restoreBinaries(need[:published])
-		keepStage = rollback != nil
-		if rollback == nil && !pending {
-			rollback = os.Remove(marker)
-		}
-		return wrap("upgrade", errors.Join(err, rollback))
-	}
-	var replaced []string
-	for _, item := range need {
-		if err := os.Rename(item.tmp, item.dest); err != nil {
-			return restore(err)
-		}
-		published++
-		replaced = append(replaced, item.name)
-	}
-	if len(images) > 0 || runtimeChanged {
-		if err := daemon.Save(opts.configPath(), doc); err != nil {
-			return restore(err)
-		}
-	}
-	if opts.Reload != nil {
-		err = opts.Reload()
-	} else if len(markerBody) != 0 {
-		err = restartUnit()
-	}
+	previous, err := opts.priorRelease(stage)
 	if err != nil {
-		return wrap("upgrade", fmt.Errorf("files replaced but the daemon was not restarted: %w", err))
+		return wrap("upgrade", err)
 	}
-	if err := os.Remove(marker); err != nil {
+	keepStage = true
+	if err := m.publish(filepath.Base(stage), previous); err != nil {
 		return wrap("upgrade", err)
 	}
 	if stdout != nil {
+		var replaced []string
+		for _, item := range need {
+			replaced = append(replaced, item.name)
+		}
 		if runtimeChanged {
 			replaced = append(replaced, "runtime")
 		}
 		if len(replaced)+len(images) == 0 {
-			fmt.Fprintln(stdout, "upgraded=restarted")
-		} else {
-			fmt.Fprintf(stdout, "upgraded=%s\n", strings.Join(append(replaced, images...), ","))
+			replaced = append(replaced, "generation")
 		}
+		fmt.Fprintf(stdout, "upgraded=%s\n", strings.Join(append(replaced, images...), ","))
 	}
 	return nil
 }
@@ -224,16 +185,13 @@ func (o Options) runtimeActivation() (bool, error) {
 	return false, nil
 }
 
-// checkUpgrade requires a drained host at publication. It reports whether
-// this invocation closed admission so its caller can reopen it on failure.
-func (o Options) checkUpgrade(drain bool) (bool, error) {
-	if o.Force {
-		return false, nil
-	}
+// A release change always requires an empty host. Check before staging
+// and again under owned maintenance before any publication.
+func (o Options) checkUpgrade() error {
 	reply, err := o.operate(daemon.OperatorStatus)
 	if err != nil {
 		if o.unitActive() {
-			return false, restartVerdict(true, reply, err)
+			return restartVerdict(true, reply, err)
 		}
 		work := o.workDir()
 		if cfg, err := loadHost(o.configPath()); err == nil && cfg.WorkDir != "" {
@@ -241,27 +199,17 @@ func (o Options) checkUpgrade(drain bool) (bool, error) {
 		}
 		entries, err := os.ReadDir(filepath.Join(work, "grants"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return false, err
+			return err
 		}
 		if len(entries) > 0 {
-			return false, fmt.Errorf("%w: start the daemon and drain its recorded grants before upgrade", errGrantsLive)
+			return fmt.Errorf("%w: start the daemon and drain its recorded grants before upgrade", errGrantsLive)
 		}
-		return false, nil
+		return nil
 	}
 	if reply.Grants != 0 {
-		return false, fmt.Errorf("%w: drain the host before upgrade", errGrantsLive)
+		return fmt.Errorf("%w: drain the host before upgrade", errGrantsLive)
 	}
-	if !drain || reply.State == daemon.DrainDrained {
-		return false, nil
-	}
-	reply, err = o.operate(daemon.OperatorDrain)
-	if err != nil {
-		return true, err
-	}
-	if reply.Grants != 0 || reply.State != daemon.DrainDrained {
-		return true, fmt.Errorf("%w: wait for the daemon to drain before upgrade", errGrantsLive)
-	}
-	return true, nil
+	return nil
 }
 
 func catalogAssetReady(path string) bool {
@@ -339,7 +287,7 @@ func prepareCatalogImage(opts Options, base, kernelName string, entry IndexImage
 }
 
 type stagedFile struct {
-	name, dest, tmp, want, backup string
+	name, dest, tmp, want string
 }
 
 func stageReleaseBinary(base string, item stagedFile) error {
@@ -353,19 +301,6 @@ func stageReleaseBinary(base string, item stagedFile) error {
 		return err
 	}
 	return os.Chmod(item.tmp, 0o755)
-}
-
-func restoreBinaries(items []stagedFile) error {
-	var err error
-	for i := len(items) - 1; i >= 0; i-- {
-		item := items[i]
-		if item.backup != "" {
-			err = errors.Join(err, os.Rename(item.backup, item.dest))
-		} else {
-			err = errors.Join(err, os.Remove(item.dest))
-		}
-	}
-	return err
 }
 
 func verifyChecksum(path, want string) error {

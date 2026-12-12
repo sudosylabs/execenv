@@ -4,9 +4,12 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 
 	"github.com/sudosylabs/execenv"
@@ -143,13 +146,38 @@ func (ln *readyListener) Accept() (net.Conn, error) {
 
 // Main is the command entry: load path, then Run until ctx ends.
 func Main(ctx context.Context, configPath string) error {
-	cfg, err := Load(configPath)
+	selected, generation, err := selectedConfig(configPath)
 	if err != nil {
 		return err
 	}
+	if generation != "" {
+		binary, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if runtime.GOOS == "linux" {
+			binary = "/proc/self/exe"
+		}
+		running, err := os.Stat(binary)
+		if err != nil {
+			return err
+		}
+		expected, err := os.Stat(filepath.Join(filepath.Dir(selected), "execenv"))
+		if err != nil || !os.SameFile(running, expected) {
+			return errors.New("daemon and selected host configuration belong to different releases")
+		}
+	}
+	cfg, err := Load(selected)
+	if err != nil {
+		return err
+	}
+	cfg.generation = generation
 	cfg.maintenance, err = hostplatform.ReadMaintenance(configPath)
 	if err != nil {
 		return err
+	}
+	if cfg.maintenance.Generation != "" && cfg.maintenance.Generation != generation {
+		return errors.New("host release activation is incomplete, recover with execenvctl upgrade")
 	}
 	return Run(ctx, cfg, nil)
 }

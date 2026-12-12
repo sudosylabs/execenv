@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // Maintenance is the manager's durable intent. Holding admission precedes
 // selection. A confirmed release can finish reopening admission on replay
 // without publishing again or disturbing newly acquired grants.
 type Maintenance struct {
+	Root       string
 	Owner      string
 	Generation string
 	Previous   string
@@ -98,4 +100,17 @@ func SyncDir(path string) error {
 		return err
 	}
 	return errors.Join(f.Sync(), f.Close())
+}
+
+// Release names are single, manager-generated path components.
+func ReleaseName(name string) bool {
+	if !strings.HasPrefix(name, "release-") || len(name) <= len("release-") {
+		return false
+	}
+	for _, r := range strings.TrimPrefix(name, "release-") {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
