@@ -23,6 +23,7 @@ check: generated test test-race vet
 generate:
 	$(BUF) lint
 	$(BUF) generate
+	go run ./internal/cmd/boundclients
 
 # generated fails when internal/gen does not match proto/.
 generated: generate

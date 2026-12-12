@@ -9,6 +9,7 @@ import (
 	context "context"
 	errors "errors"
 	v1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
+	rpclimits "github.com/sudosylabs/execenv/internal/rpclimits"
 	http "net/http"
 	strings "strings"
 )
@@ -84,61 +85,61 @@ func NewFileServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 	baseURL = strings.TrimRight(baseURL, "/")
 	fileServiceMethods := v1.File_execenv_v1_file_proto.Services().ByName("FileService").Methods()
 	return &fileServiceClient{
-		stat: connect.NewClient[v1.StatRequest, v1.FileInfo](
+		stat: rpclimits.NewClient[v1.StatRequest, v1.FileInfo](
 			httpClient,
 			baseURL+FileServiceStatProcedure,
 			connect.WithSchema(fileServiceMethods.ByName("Stat")),
 			connect.WithClientOptions(opts...),
 		),
-		list: connect.NewClient[v1.ListRequest, v1.ListResponse](
+		list: rpclimits.NewClient[v1.ListRequest, v1.ListResponse](
 			httpClient,
 			baseURL+FileServiceListProcedure,
 			connect.WithSchema(fileServiceMethods.ByName("List")),
 			connect.WithClientOptions(opts...),
 		),
-		readFile: connect.NewClient[v1.ReadFileRequest, v1.ContentChunk](
+		readFile: rpclimits.NewClient[v1.ReadFileRequest, v1.ContentChunk](
 			httpClient,
 			baseURL+FileServiceReadFileProcedure,
 			connect.WithSchema(fileServiceMethods.ByName("ReadFile")),
 			connect.WithClientOptions(opts...),
 		),
-		writeFile: connect.NewClient[v1.WriteFileRequest, v1.FileInfo](
+		writeFile: rpclimits.NewClient[v1.WriteFileRequest, v1.FileInfo](
 			httpClient,
 			baseURL+FileServiceWriteFileProcedure,
 			connect.WithSchema(fileServiceMethods.ByName("WriteFile")),
 			connect.WithClientOptions(opts...),
 		),
-		getTransfer: connect.NewClient[v1.GetTransferRequest, v1.Transfer](
+		getTransfer: rpclimits.NewClient[v1.GetTransferRequest, v1.Transfer](
 			httpClient,
 			baseURL+FileServiceGetTransferProcedure,
 			connect.WithSchema(fileServiceMethods.ByName("GetTransfer")),
 			connect.WithClientOptions(opts...),
 		),
-		makeDirectory: connect.NewClient[v1.MakeDirectoryRequest, v1.MakeDirectoryResponse](
+		makeDirectory: rpclimits.NewClient[v1.MakeDirectoryRequest, v1.MakeDirectoryResponse](
 			httpClient,
 			baseURL+FileServiceMakeDirectoryProcedure,
 			connect.WithSchema(fileServiceMethods.ByName("MakeDirectory")),
 			connect.WithClientOptions(opts...),
 		),
-		move: connect.NewClient[v1.MoveRequest, v1.MoveResponse](
+		move: rpclimits.NewClient[v1.MoveRequest, v1.MoveResponse](
 			httpClient,
 			baseURL+FileServiceMoveProcedure,
 			connect.WithSchema(fileServiceMethods.ByName("Move")),
 			connect.WithClientOptions(opts...),
 		),
-		remove: connect.NewClient[v1.RemoveRequest, v1.RemoveResponse](
+		remove: rpclimits.NewClient[v1.RemoveRequest, v1.RemoveResponse](
 			httpClient,
 			baseURL+FileServiceRemoveProcedure,
 			connect.WithSchema(fileServiceMethods.ByName("Remove")),
 			connect.WithClientOptions(opts...),
 		),
-		_import: connect.NewClient[v1.ImportRequest, v1.ImportResponse](
+		_import: rpclimits.NewClient[v1.ImportRequest, v1.ImportResponse](
 			httpClient,
 			baseURL+FileServiceImportProcedure,
 			connect.WithSchema(fileServiceMethods.ByName("Import")),
 			connect.WithClientOptions(opts...),
 		),
-		export: connect.NewClient[v1.ExportRequest, v1.ContentChunk](
+		export: rpclimits.NewClient[v1.ExportRequest, v1.ContentChunk](
 			httpClient,
 			baseURL+FileServiceExportProcedure,
 			connect.WithSchema(fileServiceMethods.ByName("Export")),

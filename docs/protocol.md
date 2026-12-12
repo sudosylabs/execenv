@@ -72,7 +72,7 @@ snapshot. For the process log, resume after the acknowledged sequence.
 
 ## Limits
 
-Both handlers apply [per-method envelope bounds](../internal/wire/limits.go)
+Clients and handlers apply [per-method envelope bounds](../internal/rpclimits/limits.go)
 to encoded and decompressed messages before application validation.
 The default is 64 KiB per request and 4 MiB per reply. Large list and
 projection responses can reach 64 MiB. File and upload frames reserve

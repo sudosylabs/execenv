@@ -11,9 +11,11 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/sudosylabs/execenv"
+	guestv1 "github.com/sudosylabs/execenv/internal/gen/execenv/guest/v1"
 	"github.com/sudosylabs/execenv/internal/gen/execenv/guest/v1/guestv1connect"
 	execenvv1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
 	"github.com/sudosylabs/execenv/internal/gen/execenv/v1/execenvv1connect"
+	"github.com/sudosylabs/execenv/internal/rpclimits"
 )
 
 func TestReceiveErrorsPreserveCauseWithoutPrivateText(t *testing.T) {
@@ -49,7 +51,7 @@ func TestCompressedAndPlainEnvelopes(t *testing.T) {
 			}, Limits())
 			srv := httptest.NewServer(h)
 			defer srv.Close()
-			limit, _ := envelope(path)
+			limit, _ := rpclimits.Envelope(path)
 			for _, gzip := range []bool{false, true} {
 				var opts []connect.ClientOption
 				if gzip {
@@ -77,5 +79,40 @@ func TestDecodedChunkLimits(t *testing.T) {
 		if n == 0 && !errors.Is(err, execenv.ErrInvalid) || n > ChunkSize && !errors.Is(err, execenv.ErrTooLarge) || n > 0 && n <= ChunkSize && err != nil {
 			t.Errorf("%d: %v", n, err)
 		}
+	}
+}
+
+// Use handlers without size limits so only the client bounds each reply.
+func TestClientScreenReplyBoundary(t *testing.T) {
+	for _, procedure := range []string{guestv1connect.AgentServiceProcessScreenProcedure, execenvv1connect.ProcessServiceGetScreenProcedure} {
+		t.Run(procedure, func(t *testing.T) {
+			_, limit := rpclimits.Envelope(procedure)
+			for _, n := range []int{limit, limit + 1} {
+				msg := &execenvv1.Screen{Data: make([]byte, n-5)}
+				if proto.Size(msg) != n {
+					t.Fatal("incorrect envelope fixture")
+				}
+				var got *connect.Response[execenvv1.Screen]
+				var err error
+				if procedure == guestv1connect.AgentServiceProcessScreenProcedure {
+					srv := httptest.NewServer(connect.NewUnaryHandler(procedure, func(context.Context, *connect.Request[guestv1.ProcessScreenRequest]) (*connect.Response[execenvv1.Screen], error) {
+						return connect.NewResponse(msg), nil
+					}))
+					c := guestv1connect.NewAgentServiceClient(srv.Client(), srv.URL)
+					got, err = c.ProcessScreen(t.Context(), connect.NewRequest(&guestv1.ProcessScreenRequest{}))
+					srv.Close()
+				} else {
+					srv := httptest.NewServer(connect.NewUnaryHandler(procedure, func(context.Context, *connect.Request[execenvv1.GetScreenRequest]) (*connect.Response[execenvv1.Screen], error) {
+						return connect.NewResponse(msg), nil
+					}))
+					c := execenvv1connect.NewProcessServiceClient(srv.Client(), srv.URL)
+					got, err = c.GetScreen(t.Context(), connect.NewRequest(&execenvv1.GetScreenRequest{}))
+					srv.Close()
+				}
+				if n == limit && (err != nil || proto.Size(got.Msg) != n) || n > limit && !errors.Is(HostError("screen", err), execenv.ErrTooLarge) {
+					t.Errorf("reply size %d: %v", n, err)
+				}
+			}
+		})
 	}
 }

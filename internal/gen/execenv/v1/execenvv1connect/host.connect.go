@@ -9,6 +9,7 @@ import (
 	context "context"
 	errors "errors"
 	v1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
+	rpclimits "github.com/sudosylabs/execenv/internal/rpclimits"
 	http "net/http"
 	strings "strings"
 )
@@ -94,67 +95,67 @@ func NewHostServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 	baseURL = strings.TrimRight(baseURL, "/")
 	hostServiceMethods := v1.File_execenv_v1_host_proto.Services().ByName("HostService").Methods()
 	return &hostServiceClient{
-		hello: connect.NewClient[v1.HelloRequest, v1.HelloResponse](
+		hello: rpclimits.NewClient[v1.HelloRequest, v1.HelloResponse](
 			httpClient,
 			baseURL+HostServiceHelloProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("Hello")),
 			connect.WithClientOptions(opts...),
 		),
-		getReport: connect.NewClient[v1.GetReportRequest, v1.Report](
+		getReport: rpclimits.NewClient[v1.GetReportRequest, v1.Report](
 			httpClient,
 			baseURL+HostServiceGetReportProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("GetReport")),
 			connect.WithClientOptions(opts...),
 		),
-		ensureGrant: connect.NewClient[v1.EnsureGrantRequest, v1.EnsureGrantResponse](
+		ensureGrant: rpclimits.NewClient[v1.EnsureGrantRequest, v1.EnsureGrantResponse](
 			httpClient,
 			baseURL+HostServiceEnsureGrantProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("EnsureGrant")),
 			connect.WithClientOptions(opts...),
 		),
-		revokeGrant: connect.NewClient[v1.RevokeGrantRequest, v1.RevokeGrantResponse](
+		revokeGrant: rpclimits.NewClient[v1.RevokeGrantRequest, v1.RevokeGrantResponse](
 			httpClient,
 			baseURL+HostServiceRevokeGrantProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("RevokeGrant")),
 			connect.WithClientOptions(opts...),
 		),
-		putSeed: connect.NewClient[v1.PutSeedRequest, v1.Seed](
+		putSeed: rpclimits.NewClient[v1.PutSeedRequest, v1.Seed](
 			httpClient,
 			baseURL+HostServicePutSeedProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("PutSeed")),
 			connect.WithClientOptions(opts...),
 		),
-		listSeeds: connect.NewClient[v1.ListSeedsRequest, v1.ListSeedsResponse](
+		listSeeds: rpclimits.NewClient[v1.ListSeedsRequest, v1.ListSeedsResponse](
 			httpClient,
 			baseURL+HostServiceListSeedsProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("ListSeeds")),
 			connect.WithClientOptions(opts...),
 		),
-		deleteSeed: connect.NewClient[v1.DeleteSeedRequest, v1.DeleteSeedResponse](
+		deleteSeed: rpclimits.NewClient[v1.DeleteSeedRequest, v1.DeleteSeedResponse](
 			httpClient,
 			baseURL+HostServiceDeleteSeedProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("DeleteSeed")),
 			connect.WithClientOptions(opts...),
 		),
-		listGrants: connect.NewClient[v1.ListGrantsRequest, v1.ListGrantsResponse](
+		listGrants: rpclimits.NewClient[v1.ListGrantsRequest, v1.ListGrantsResponse](
 			httpClient,
 			baseURL+HostServiceListGrantsProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("ListGrants")),
 			connect.WithClientOptions(opts...),
 		),
-		waitGrant: connect.NewClient[v1.WaitGrantRequest, v1.GrantInfo](
+		waitGrant: rpclimits.NewClient[v1.WaitGrantRequest, v1.GrantInfo](
 			httpClient,
 			baseURL+HostServiceWaitGrantProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("WaitGrant")),
 			connect.WithClientOptions(opts...),
 		),
-		watchGrant: connect.NewClient[v1.WatchGrantRequest, v1.GrantInfo](
+		watchGrant: rpclimits.NewClient[v1.WatchGrantRequest, v1.GrantInfo](
 			httpClient,
 			baseURL+HostServiceWatchGrantProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("WatchGrant")),
 			connect.WithClientOptions(opts...),
 		),
-		watchHost: connect.NewClient[v1.WatchHostRequest, v1.HostEvent](
+		watchHost: rpclimits.NewClient[v1.WatchHostRequest, v1.HostEvent](
 			httpClient,
 			baseURL+HostServiceWatchHostProcedure,
 			connect.WithSchema(hostServiceMethods.ByName("WatchHost")),

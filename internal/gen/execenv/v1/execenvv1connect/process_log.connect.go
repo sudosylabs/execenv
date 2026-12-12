@@ -9,6 +9,7 @@ import (
 	context "context"
 	errors "errors"
 	v1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
+	rpclimits "github.com/sudosylabs/execenv/internal/rpclimits"
 	http "net/http"
 	strings "strings"
 )
@@ -58,13 +59,13 @@ func NewProcessLogServiceClient(httpClient connect.HTTPClient, baseURL string, o
 	baseURL = strings.TrimRight(baseURL, "/")
 	processLogServiceMethods := v1.File_execenv_v1_process_log_proto.Services().ByName("ProcessLogService").Methods()
 	return &processLogServiceClient{
-		observeProcesses: connect.NewClient[v1.ObserveProcessesRequest, v1.ProcessPage](
+		observeProcesses: rpclimits.NewClient[v1.ObserveProcessesRequest, v1.ProcessPage](
 			httpClient,
 			baseURL+ProcessLogServiceObserveProcessesProcedure,
 			connect.WithSchema(processLogServiceMethods.ByName("ObserveProcesses")),
 			connect.WithClientOptions(opts...),
 		),
-		acknowledgeProcesses: connect.NewClient[v1.AcknowledgeProcessesRequest, v1.AcknowledgeProcessesResponse](
+		acknowledgeProcesses: rpclimits.NewClient[v1.AcknowledgeProcessesRequest, v1.AcknowledgeProcessesResponse](
 			httpClient,
 			baseURL+ProcessLogServiceAcknowledgeProcessesProcedure,
 			connect.WithSchema(processLogServiceMethods.ByName("AcknowledgeProcesses")),

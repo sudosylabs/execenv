@@ -10,6 +10,7 @@ import (
 	errors "errors"
 	v1 "github.com/sudosylabs/execenv/internal/gen/execenv/guest/v1"
 	v11 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
+	rpclimits "github.com/sudosylabs/execenv/internal/rpclimits"
 	http "net/http"
 	strings "strings"
 )
@@ -189,205 +190,205 @@ func NewAgentServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 	baseURL = strings.TrimRight(baseURL, "/")
 	agentServiceMethods := v1.File_execenv_guest_v1_agent_proto.Services().ByName("AgentService").Methods()
 	return &agentServiceClient{
-		hello: connect.NewClient[v1.HelloRequest, v1.HelloResponse](
+		hello: rpclimits.NewClient[v1.HelloRequest, v1.HelloResponse](
 			httpClient,
 			baseURL+AgentServiceHelloProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Hello")),
 			connect.WithClientOptions(opts...),
 		),
-		spawn: connect.NewClient[v1.SpawnRequest, v1.SpawnResponse](
+		spawn: rpclimits.NewClient[v1.SpawnRequest, v1.SpawnResponse](
 			httpClient,
 			baseURL+AgentServiceSpawnProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Spawn")),
 			connect.WithClientOptions(opts...),
 		),
-		listProcesses: connect.NewClient[v1.ListProcessesRequest, v1.ListProcessesResponse](
+		listProcesses: rpclimits.NewClient[v1.ListProcessesRequest, v1.ListProcessesResponse](
 			httpClient,
 			baseURL+AgentServiceListProcessesProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("ListProcesses")),
 			connect.WithClientOptions(opts...),
 		),
-		output: connect.NewClient[v1.OutputRequest, v1.OutputResponse](
+		output: rpclimits.NewClient[v1.OutputRequest, v1.OutputResponse](
 			httpClient,
 			baseURL+AgentServiceOutputProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Output")),
 			connect.WithClientOptions(opts...),
 		),
-		feed: connect.NewClient[v1.FeedRequest, v1.FeedResponse](
+		feed: rpclimits.NewClient[v1.FeedRequest, v1.FeedResponse](
 			httpClient,
 			baseURL+AgentServiceFeedProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Feed")),
 			connect.WithClientOptions(opts...),
 		),
-		closeFeed: connect.NewClient[v1.ProcessRef, v1.Empty](
+		closeFeed: rpclimits.NewClient[v1.ProcessRef, v1.Empty](
 			httpClient,
 			baseURL+AgentServiceCloseFeedProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("CloseFeed")),
 			connect.WithClientOptions(opts...),
 		),
-		resizeProcess: connect.NewClient[v1.ResizeRequest, v1.Empty](
+		resizeProcess: rpclimits.NewClient[v1.ResizeRequest, v1.Empty](
 			httpClient,
 			baseURL+AgentServiceResizeProcessProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("ResizeProcess")),
 			connect.WithClientOptions(opts...),
 		),
-		signalProcess: connect.NewClient[v1.SignalRequest, v1.Empty](
+		signalProcess: rpclimits.NewClient[v1.SignalRequest, v1.Empty](
 			httpClient,
 			baseURL+AgentServiceSignalProcessProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("SignalProcess")),
 			connect.WithClientOptions(opts...),
 		),
-		releaseProcess: connect.NewClient[v1.ProcessRef, v1.Empty](
+		releaseProcess: rpclimits.NewClient[v1.ProcessRef, v1.Empty](
 			httpClient,
 			baseURL+AgentServiceReleaseProcessProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("ReleaseProcess")),
 			connect.WithClientOptions(opts...),
 		),
-		processScreen: connect.NewClient[v1.ProcessScreenRequest, v11.Screen](
+		processScreen: rpclimits.NewClient[v1.ProcessScreenRequest, v11.Screen](
 			httpClient,
 			baseURL+AgentServiceProcessScreenProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("ProcessScreen")),
 			connect.WithClientOptions(opts...),
 		),
-		dialPort: connect.NewClient[v11.PortFrame, v11.PortFrame](
+		dialPort: rpclimits.NewClient[v11.PortFrame, v11.PortFrame](
 			httpClient,
 			baseURL+AgentServiceDialPortProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("DialPort")),
 			connect.WithClientOptions(opts...),
 		),
-		listeningPorts: connect.NewClient[v1.Empty, v11.ListeningPortsResponse](
+		listeningPorts: rpclimits.NewClient[v1.Empty, v11.ListeningPortsResponse](
 			httpClient,
 			baseURL+AgentServiceListeningPortsProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("ListeningPorts")),
 			connect.WithClientOptions(opts...),
 		),
-		advance: connect.NewClient[v11.Fence, v1.Empty](
+		advance: rpclimits.NewClient[v11.Fence, v1.Empty](
 			httpClient,
 			baseURL+AgentServiceAdvanceProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Advance")),
 			connect.WithClientOptions(opts...),
 		),
-		freeze: connect.NewClient[v1.FreezeRequest, v1.FreezeResponse](
+		freeze: rpclimits.NewClient[v1.FreezeRequest, v1.FreezeResponse](
 			httpClient,
 			baseURL+AgentServiceFreezeProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Freeze")),
 			connect.WithClientOptions(opts...),
 		),
-		thaw: connect.NewClient[v1.ThawRequest, v1.ThawResponse](
+		thaw: rpclimits.NewClient[v1.ThawRequest, v1.ThawResponse](
 			httpClient,
 			baseURL+AgentServiceThawProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Thaw")),
 			connect.WithClientOptions(opts...),
 		),
-		observeProcesses: connect.NewClient[v11.ObserveProcessesRequest, v11.ProcessPage](
+		observeProcesses: rpclimits.NewClient[v11.ObserveProcessesRequest, v11.ProcessPage](
 			httpClient,
 			baseURL+AgentServiceObserveProcessesProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("ObserveProcesses")),
 			connect.WithClientOptions(opts...),
 		),
-		acknowledgeProcesses: connect.NewClient[v11.AcknowledgeProcessesRequest, v11.AcknowledgeProcessesResponse](
+		acknowledgeProcesses: rpclimits.NewClient[v11.AcknowledgeProcessesRequest, v11.AcknowledgeProcessesResponse](
 			httpClient,
 			baseURL+AgentServiceAcknowledgeProcessesProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("AcknowledgeProcesses")),
 			connect.WithClientOptions(opts...),
 		),
-		uploadContent: connect.NewClient[v11.UploadContentRequest, v11.ContentReference](
+		uploadContent: rpclimits.NewClient[v11.UploadContentRequest, v11.ContentReference](
 			httpClient,
 			baseURL+AgentServiceUploadContentProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("UploadContent")),
 			connect.WithClientOptions(opts...),
 		),
-		initializeProjection: connect.NewClient[v11.InitializeProjectionRequest, v11.ProjectionReceipt](
+		initializeProjection: rpclimits.NewClient[v11.InitializeProjectionRequest, v11.ProjectionReceipt](
 			httpClient,
 			baseURL+AgentServiceInitializeProjectionProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("InitializeProjection")),
 			connect.WithClientOptions(opts...),
 		),
-		applyProjection: connect.NewClient[v11.ApplyProjectionRequest, v11.ProjectionReceipt](
+		applyProjection: rpclimits.NewClient[v11.ApplyProjectionRequest, v11.ProjectionReceipt](
 			httpClient,
 			baseURL+AgentServiceApplyProjectionProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("ApplyProjection")),
 			connect.WithClientOptions(opts...),
 		),
-		observe: connect.NewClient[v11.ObserveRequest, v11.ObservationPage](
+		observe: rpclimits.NewClient[v11.ObserveRequest, v11.ObservationPage](
 			httpClient,
 			baseURL+AgentServiceObserveProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Observe")),
 			connect.WithClientOptions(opts...),
 		),
-		readObservationContent: connect.NewClient[v11.ReadObservationContentRequest, v11.ContentChunk](
+		readObservationContent: rpclimits.NewClient[v11.ReadObservationContentRequest, v11.ContentChunk](
 			httpClient,
 			baseURL+AgentServiceReadObservationContentProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("ReadObservationContent")),
 			connect.WithClientOptions(opts...),
 		),
-		confirmObservationProjection: connect.NewClient[v11.ConfirmObservationProjectionRequest, v11.ConfirmObservationProjectionResponse](
+		confirmObservationProjection: rpclimits.NewClient[v11.ConfirmObservationProjectionRequest, v11.ConfirmObservationProjectionResponse](
 			httpClient,
 			baseURL+AgentServiceConfirmObservationProjectionProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("ConfirmObservationProjection")),
 			connect.WithClientOptions(opts...),
 		),
-		acknowledgeObservations: connect.NewClient[v11.AcknowledgeObservationsRequest, v11.AcknowledgeObservationsResponse](
+		acknowledgeObservations: rpclimits.NewClient[v11.AcknowledgeObservationsRequest, v11.AcknowledgeObservationsResponse](
 			httpClient,
 			baseURL+AgentServiceAcknowledgeObservationsProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("AcknowledgeObservations")),
 			connect.WithClientOptions(opts...),
 		),
-		stat: connect.NewClient[v11.StatRequest, v11.FileInfo](
+		stat: rpclimits.NewClient[v11.StatRequest, v11.FileInfo](
 			httpClient,
 			baseURL+AgentServiceStatProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Stat")),
 			connect.WithClientOptions(opts...),
 		),
-		list: connect.NewClient[v11.ListRequest, v11.ListResponse](
+		list: rpclimits.NewClient[v11.ListRequest, v11.ListResponse](
 			httpClient,
 			baseURL+AgentServiceListProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("List")),
 			connect.WithClientOptions(opts...),
 		),
-		readFile: connect.NewClient[v11.ReadFileRequest, v11.ContentChunk](
+		readFile: rpclimits.NewClient[v11.ReadFileRequest, v11.ContentChunk](
 			httpClient,
 			baseURL+AgentServiceReadFileProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("ReadFile")),
 			connect.WithClientOptions(opts...),
 		),
-		writeFile: connect.NewClient[v11.WriteFileRequest, v11.FileInfo](
+		writeFile: rpclimits.NewClient[v11.WriteFileRequest, v11.FileInfo](
 			httpClient,
 			baseURL+AgentServiceWriteFileProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("WriteFile")),
 			connect.WithClientOptions(opts...),
 		),
-		getTransfer: connect.NewClient[v11.GetTransferRequest, v11.Transfer](
+		getTransfer: rpclimits.NewClient[v11.GetTransferRequest, v11.Transfer](
 			httpClient,
 			baseURL+AgentServiceGetTransferProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("GetTransfer")),
 			connect.WithClientOptions(opts...),
 		),
-		makeDirectory: connect.NewClient[v11.MakeDirectoryRequest, v11.MakeDirectoryResponse](
+		makeDirectory: rpclimits.NewClient[v11.MakeDirectoryRequest, v11.MakeDirectoryResponse](
 			httpClient,
 			baseURL+AgentServiceMakeDirectoryProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("MakeDirectory")),
 			connect.WithClientOptions(opts...),
 		),
-		move: connect.NewClient[v11.MoveRequest, v11.MoveResponse](
+		move: rpclimits.NewClient[v11.MoveRequest, v11.MoveResponse](
 			httpClient,
 			baseURL+AgentServiceMoveProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Move")),
 			connect.WithClientOptions(opts...),
 		),
-		remove: connect.NewClient[v11.RemoveRequest, v11.RemoveResponse](
+		remove: rpclimits.NewClient[v11.RemoveRequest, v11.RemoveResponse](
 			httpClient,
 			baseURL+AgentServiceRemoveProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Remove")),
 			connect.WithClientOptions(opts...),
 		),
-		_import: connect.NewClient[v11.ImportRequest, v11.ImportResponse](
+		_import: rpclimits.NewClient[v11.ImportRequest, v11.ImportResponse](
 			httpClient,
 			baseURL+AgentServiceImportProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Import")),
 			connect.WithClientOptions(opts...),
 		),
-		export: connect.NewClient[v11.ExportRequest, v11.ContentChunk](
+		export: rpclimits.NewClient[v11.ExportRequest, v11.ContentChunk](
 			httpClient,
 			baseURL+AgentServiceExportProcedure,
 			connect.WithSchema(agentServiceMethods.ByName("Export")),

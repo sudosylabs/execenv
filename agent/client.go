@@ -29,7 +29,6 @@ type Client struct {
 	link      *watchedConn
 	transport *http.Transport
 	agent     guestv1connect.AgentServiceClient
-	ports     guestv1connect.AgentServiceClient
 	ctx       context.Context
 	cancel    context.CancelFunc
 
@@ -48,8 +47,7 @@ func NewClient(conn net.Conn) *Client {
 	c := &Client{
 		link:      link,
 		transport: transport,
-		agent:     guestv1connect.NewAgentServiceClient(httpClient, linkBase, connect.WithReadMaxBytes(wire.MaxReply)),
-		ports:     guestv1connect.NewAgentServiceClient(httpClient, linkBase, connect.WithReadMaxBytes(wire.MaxPortMessage)),
+		agent:     guestv1connect.NewAgentServiceClient(httpClient, linkBase),
 		ctx:       ctx,
 		cancel:    cancel,
 	}

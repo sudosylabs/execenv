@@ -14,9 +14,6 @@ import (
 	execenvv1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
 )
 
-// ChunkSize bounds one message of file content or terminal output.
-const ChunkSize = 64 << 10
-
 // HeaderError preserves receive failures when the first client message is
 // missing or malformed. Never send the transport's original text to a peer.
 func HeaderError(err error) error {

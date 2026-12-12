@@ -9,6 +9,7 @@ import (
 	context "context"
 	errors "errors"
 	v1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
+	rpclimits "github.com/sudosylabs/execenv/internal/rpclimits"
 	http "net/http"
 	strings "strings"
 )
@@ -99,61 +100,61 @@ func NewProcessServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 	baseURL = strings.TrimRight(baseURL, "/")
 	processServiceMethods := v1.File_execenv_v1_process_proto.Services().ByName("ProcessService").Methods()
 	return &processServiceClient{
-		startProcess: connect.NewClient[v1.StartProcessRequest, v1.ProcessInfo](
+		startProcess: rpclimits.NewClient[v1.StartProcessRequest, v1.ProcessInfo](
 			httpClient,
 			baseURL+ProcessServiceStartProcessProcedure,
 			connect.WithSchema(processServiceMethods.ByName("StartProcess")),
 			connect.WithClientOptions(opts...),
 		),
-		getProcess: connect.NewClient[v1.GetProcessRequest, v1.ProcessInfo](
+		getProcess: rpclimits.NewClient[v1.GetProcessRequest, v1.ProcessInfo](
 			httpClient,
 			baseURL+ProcessServiceGetProcessProcedure,
 			connect.WithSchema(processServiceMethods.ByName("GetProcess")),
 			connect.WithClientOptions(opts...),
 		),
-		listProcesses: connect.NewClient[v1.ListProcessesRequest, v1.ListProcessesResponse](
+		listProcesses: rpclimits.NewClient[v1.ListProcessesRequest, v1.ListProcessesResponse](
 			httpClient,
 			baseURL+ProcessServiceListProcessesProcedure,
 			connect.WithSchema(processServiceMethods.ByName("ListProcesses")),
 			connect.WithClientOptions(opts...),
 		),
-		attachProcess: connect.NewClient[v1.AttachProcessRequest, v1.OutputEvent](
+		attachProcess: rpclimits.NewClient[v1.AttachProcessRequest, v1.OutputEvent](
 			httpClient,
 			baseURL+ProcessServiceAttachProcessProcedure,
 			connect.WithSchema(processServiceMethods.ByName("AttachProcess")),
 			connect.WithClientOptions(opts...),
 		),
-		writeInput: connect.NewClient[v1.WriteInputRequest, v1.WriteInputResponse](
+		writeInput: rpclimits.NewClient[v1.WriteInputRequest, v1.WriteInputResponse](
 			httpClient,
 			baseURL+ProcessServiceWriteInputProcedure,
 			connect.WithSchema(processServiceMethods.ByName("WriteInput")),
 			connect.WithClientOptions(opts...),
 		),
-		closeInput: connect.NewClient[v1.CloseInputRequest, v1.CloseInputResponse](
+		closeInput: rpclimits.NewClient[v1.CloseInputRequest, v1.CloseInputResponse](
 			httpClient,
 			baseURL+ProcessServiceCloseInputProcedure,
 			connect.WithSchema(processServiceMethods.ByName("CloseInput")),
 			connect.WithClientOptions(opts...),
 		),
-		resizeProcess: connect.NewClient[v1.ResizeProcessRequest, v1.ResizeProcessResponse](
+		resizeProcess: rpclimits.NewClient[v1.ResizeProcessRequest, v1.ResizeProcessResponse](
 			httpClient,
 			baseURL+ProcessServiceResizeProcessProcedure,
 			connect.WithSchema(processServiceMethods.ByName("ResizeProcess")),
 			connect.WithClientOptions(opts...),
 		),
-		signalProcess: connect.NewClient[v1.SignalProcessRequest, v1.SignalProcessResponse](
+		signalProcess: rpclimits.NewClient[v1.SignalProcessRequest, v1.SignalProcessResponse](
 			httpClient,
 			baseURL+ProcessServiceSignalProcessProcedure,
 			connect.WithSchema(processServiceMethods.ByName("SignalProcess")),
 			connect.WithClientOptions(opts...),
 		),
-		releaseProcess: connect.NewClient[v1.ReleaseProcessRequest, v1.ReleaseProcessResponse](
+		releaseProcess: rpclimits.NewClient[v1.ReleaseProcessRequest, v1.ReleaseProcessResponse](
 			httpClient,
 			baseURL+ProcessServiceReleaseProcessProcedure,
 			connect.WithSchema(processServiceMethods.ByName("ReleaseProcess")),
 			connect.WithClientOptions(opts...),
 		),
-		getScreen: connect.NewClient[v1.GetScreenRequest, v1.Screen](
+		getScreen: rpclimits.NewClient[v1.GetScreenRequest, v1.Screen](
 			httpClient,
 			baseURL+ProcessServiceGetScreenProcedure,
 			connect.WithSchema(processServiceMethods.ByName("GetScreen")),

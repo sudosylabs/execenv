@@ -9,6 +9,7 @@ import (
 	context "context"
 	errors "errors"
 	v1 "github.com/sudosylabs/execenv/internal/gen/execenv/v1"
+	rpclimits "github.com/sudosylabs/execenv/internal/rpclimits"
 	http "net/http"
 	strings "strings"
 )
@@ -79,43 +80,43 @@ func NewJournalServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 	baseURL = strings.TrimRight(baseURL, "/")
 	journalServiceMethods := v1.File_execenv_v1_journal_proto.Services().ByName("JournalService").Methods()
 	return &journalServiceClient{
-		uploadContent: connect.NewClient[v1.UploadContentRequest, v1.ContentReference](
+		uploadContent: rpclimits.NewClient[v1.UploadContentRequest, v1.ContentReference](
 			httpClient,
 			baseURL+JournalServiceUploadContentProcedure,
 			connect.WithSchema(journalServiceMethods.ByName("UploadContent")),
 			connect.WithClientOptions(opts...),
 		),
-		initializeProjection: connect.NewClient[v1.InitializeProjectionRequest, v1.ProjectionReceipt](
+		initializeProjection: rpclimits.NewClient[v1.InitializeProjectionRequest, v1.ProjectionReceipt](
 			httpClient,
 			baseURL+JournalServiceInitializeProjectionProcedure,
 			connect.WithSchema(journalServiceMethods.ByName("InitializeProjection")),
 			connect.WithClientOptions(opts...),
 		),
-		applyProjection: connect.NewClient[v1.ApplyProjectionRequest, v1.ProjectionReceipt](
+		applyProjection: rpclimits.NewClient[v1.ApplyProjectionRequest, v1.ProjectionReceipt](
 			httpClient,
 			baseURL+JournalServiceApplyProjectionProcedure,
 			connect.WithSchema(journalServiceMethods.ByName("ApplyProjection")),
 			connect.WithClientOptions(opts...),
 		),
-		observe: connect.NewClient[v1.ObserveRequest, v1.ObservationPage](
+		observe: rpclimits.NewClient[v1.ObserveRequest, v1.ObservationPage](
 			httpClient,
 			baseURL+JournalServiceObserveProcedure,
 			connect.WithSchema(journalServiceMethods.ByName("Observe")),
 			connect.WithClientOptions(opts...),
 		),
-		readObservationContent: connect.NewClient[v1.ReadObservationContentRequest, v1.ContentChunk](
+		readObservationContent: rpclimits.NewClient[v1.ReadObservationContentRequest, v1.ContentChunk](
 			httpClient,
 			baseURL+JournalServiceReadObservationContentProcedure,
 			connect.WithSchema(journalServiceMethods.ByName("ReadObservationContent")),
 			connect.WithClientOptions(opts...),
 		),
-		confirmObservationProjection: connect.NewClient[v1.ConfirmObservationProjectionRequest, v1.ConfirmObservationProjectionResponse](
+		confirmObservationProjection: rpclimits.NewClient[v1.ConfirmObservationProjectionRequest, v1.ConfirmObservationProjectionResponse](
 			httpClient,
 			baseURL+JournalServiceConfirmObservationProjectionProcedure,
 			connect.WithSchema(journalServiceMethods.ByName("ConfirmObservationProjection")),
 			connect.WithClientOptions(opts...),
 		),
-		acknowledgeObservations: connect.NewClient[v1.AcknowledgeObservationsRequest, v1.AcknowledgeObservationsResponse](
+		acknowledgeObservations: rpclimits.NewClient[v1.AcknowledgeObservationsRequest, v1.AcknowledgeObservationsResponse](
 			httpClient,
 			baseURL+JournalServiceAcknowledgeObservationsProcedure,
 			connect.WithSchema(journalServiceMethods.ByName("AcknowledgeObservations")),
