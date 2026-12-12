@@ -29,27 +29,23 @@ type runtimePair struct {
 }
 
 type runtimeArtifact struct {
-	arch, archive, runtime, supervisor, legacyRuntime, legacySupervisor string
+	arch, archive, runtime, supervisor string
 }
 
 // Archive digests are published with the upstream release. The binary
-// digests identify both the verified staged pair and the old installer output.
+// digests identify the verified staged pair.
 var runtimeArtifacts = map[string]runtimeArtifact{
 	"amd64": {
-		arch:             "x86_64",
-		archive:          "06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558",
-		runtime:          "99ad0f5cd0514a88aad0e9ae8cfdb3cc3b4ab9d190e1194602406c786b5de7a5",
-		supervisor:       "65ef226e96f0ceda55ba643f445801ef2cc0ea667ef67cad8ac4f406c9c8434f",
-		legacyRuntime:    "2fd0171309af7e24cf8dafc8a6f921c1434c49b5f9349bb996b7ed0a4deb8aa7",
-		legacySupervisor: "1f3a0c1fe86212d0001819bfe0819071c01208b3ccc9398c3b3bc1b84cf21edd",
+		arch:       "x86_64",
+		archive:    "06094a1108ae9e82aa4c23a775aa92758f53f1175d422270d9d6162cb9ade558",
+		runtime:    "99ad0f5cd0514a88aad0e9ae8cfdb3cc3b4ab9d190e1194602406c786b5de7a5",
+		supervisor: "65ef226e96f0ceda55ba643f445801ef2cc0ea667ef67cad8ac4f406c9c8434f",
 	},
 	"arm64": {
-		arch:             "aarch64",
-		archive:          "e351ebe4f7a16b5873bbd51005d2e6767103cff4d5ebc829df2d3f95a93e2256",
-		runtime:          "fe726e0b43c04363ac07e358be4dee982c3947c65ed3ae10c770fef5e1cd756c",
-		supervisor:       "4d8d2dd4dfc1d47932b2bd261479181dd0c54f0a2f32714421a7e7f9f07ddec8",
-		legacyRuntime:    "71ca0733576579a75cef268a8fd0ae0629b761b9844559c611f144132ac6038a",
-		legacySupervisor: "7db39d34991ccdd8d12aacab384b1dcbe35e79c27823e4e4d33725d4b504edd7",
+		arch:       "aarch64",
+		archive:    "e351ebe4f7a16b5873bbd51005d2e6767103cff4d5ebc829df2d3f95a93e2256",
+		runtime:    "fe726e0b43c04363ac07e358be4dee982c3947c65ed3ae10c770fef5e1cd756c",
+		supervisor: "4d8d2dd4dfc1d47932b2bd261479181dd0c54f0a2f32714421a7e7f9f07ddec8",
 	},
 }
 
@@ -80,12 +76,10 @@ func (o Options) prepareRuntime(runtimePath, supervisorPath string) (runtimePair
 		executable(runtimePath) && executable(supervisorPath) {
 		return current, nil
 	}
-	legacy := runtimePath == o.runtimePath() && supervisorPath == o.supervisorPath() &&
-		fileMatches(runtimePath, artifact.legacyRuntime) && fileMatches(supervisorPath, artifact.legacySupervisor)
 	missing := runtimePath == "" && supervisorPath == "" ||
 		runtimePath == o.runtimePath() && supervisorPath == o.supervisorPath() &&
 			!fileExists(runtimePath) && !fileExists(supervisorPath)
-	if !legacy && !missing {
+	if !missing {
 		if err := checkExternalRuntime(current); err != nil {
 			return runtimePair{}, err
 		}

@@ -14,13 +14,13 @@ dummy kernel. It cannot satisfy production acceptance.
    Put their digests and the corresponding public source location in the
    repository variable `KERNEL_PROVENANCE_JSON`. The production job fails if
    either download, digest check or required built-in option fails.
-2. Provide an ephemeral, dedicated Linux x86-64 runner labelled
-   `execenv-acceptance` in the protected `catalog-acceptance` environment.
-   It needs working virtualization, Python 3, the host runtime and supervisor,
-   the ext4 formatter and permission to run the acceptance executable through
-   noninteractive sudo. Give each runner an isolated machine and destroy it
-   after its job, including on failure. Restrict its runner group to the
-   approved workflows. Never run pull-request code there.
+2. Protect the `catalog-acceptance` environment. Each acceptance job runs
+   on a fresh GitHub-hosted runner of the same class as its bake. It
+   requires usable virtualization, opens the device to the runner if
+   needed, installs the pinned runtime and supervisor with
+   `execenvctl bootstrap --no-start`, then boots the exact baked disk.
+   The job refuses to run anywhere but a GitHub-hosted runner, because it
+   changes the host it runs on.
 3. Require the distribution owner to approve `distribution-review` after
    checking the inventories, notices and corresponding source archive.
    Set its environment variable `RELEASE_REVIEW_JSON` for the precise tag
@@ -34,13 +34,15 @@ dummy kernel. It cannot satisfy production acceptance.
 The tag workflow uses Ubuntu 24.04 for assembly and publication by default.
 Set repository variable `RELEASE_RUNNER` to a trusted larger Linux x86-64
 runner label if needed. The optional universal image requires an explicit
-large Linux x86-64 runner label when dispatched. Use a disposable runner
-with Docker and the same build tools as the other image jobs.
+large Linux x86-64 runner label when dispatched. Use a GitHub-hosted
+larger runner with Docker and the same build tools as the other image
+jobs, since its acceptance job runs on the same label.
 
 After pulling the source, budget three times its uncompressed size for
 the exported tree and filesystem, plus at least 1 GiB for metadata and tools.
-The bake checks again after extracting the tree. Hardware acceptance needs
-space for the logical disk and a separate working area for the test grant.
+The bake checks again after extracting the tree. Acceptance runs on the same
+runner class as the bake and needs space for the logical disk and a
+separate working area for the test grant.
 Assembly checks free space before downloading disks. It counts every logical
 byte even when the baked file is sparse, adds another copy for disks at or
 above the 2 GiB split threshold, and reserves 1 GiB for other assets.

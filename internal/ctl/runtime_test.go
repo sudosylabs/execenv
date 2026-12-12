@@ -22,14 +22,11 @@ import (
 func TestManagedRuntimePairStagesBeforeActivation(t *testing.T) {
 	newRuntime := versionScript(runtimeName, runtimeVersion)
 	newJailer := versionScript(supervisorName, runtimeVersion)
-	oldRuntime := versionScript(runtimeName, "v1.16.1")
-	oldJailer := versionScript(supervisorName, "v1.16.1")
 	artifact := runtimeArtifacts[runtime.GOARCH]
 	original := artifact
 	t.Cleanup(func() { runtimeArtifacts[runtime.GOARCH] = original })
 	asset := runtimeFixture(t, artifact.arch, newRuntime, newJailer)
 	artifact.archive, artifact.runtime, artifact.supervisor = hashBytes(asset), hashBytes(newRuntime), hashBytes(newJailer)
-	artifact.legacyRuntime, artifact.legacySupervisor = hashBytes(oldRuntime), hashBytes(oldJailer)
 	runtimeArtifacts[runtime.GOARCH] = artifact
 
 	var corrupt atomic.Bool
@@ -48,21 +45,17 @@ func TestManagedRuntimePairStagesBeforeActivation(t *testing.T) {
 
 	for _, tc := range []struct {
 		name       string
-		legacy     bool
 		offline    bool
 		badArchive bool
 	}{
 		{name: "empty prefix"},
-		{name: "managed affected", legacy: true},
-		{name: "failed staging", legacy: true, badArchive: true},
-		{name: "offline affected", legacy: true, offline: true},
+		{name: "failed staging", badArchive: true},
+		{name: "offline", offline: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := testOpts(t, t.TempDir())
-			for path, old := range map[string][]byte{opts.runtimePath(): oldRuntime, opts.supervisorPath(): oldJailer} {
-				if tc.legacy {
-					mustWrite(t, path, old, 0o755)
-				} else if err := os.Remove(path); err != nil {
+			for _, path := range []string{opts.runtimePath(), opts.supervisorPath()} {
+				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -75,9 +68,11 @@ func TestManagedRuntimePairStagesBeforeActivation(t *testing.T) {
 			corrupt.Store(tc.badArchive)
 			err := Bootstrap(opts, io.Discard)
 			if tc.badArchive || tc.offline {
-				if err == nil || !fileMatches(opts.runtimePath(), artifact.legacyRuntime) ||
-					!fileMatches(opts.supervisorPath(), artifact.legacySupervisor) {
-					t.Fatalf("failed staging changed the legacy pair: %v", err)
+				if err == nil {
+					t.Fatal("bootstrap succeeded without a verified pair")
+				}
+				if pairIn(filepath.Join(opts.binDir(), "execenv-runtime-"+runtimeVersion)).matches(artifact) {
+					t.Fatal("failed staging left a pair behind")
 				}
 				if fileExists(opts.configPath()) {
 					t.Fatal("configuration published despite failed staging")
@@ -115,8 +110,12 @@ func TestRuntimeReplacementRequiresDrainedHost(t *testing.T) {
 	artifact := runtimeArtifacts[runtime.GOARCH]
 	before := artifact
 	t.Cleanup(func() { runtimeArtifacts[runtime.GOARCH] = before })
-	artifact.legacyRuntime, _ = fileSHA256(opts.runtimePath())
-	artifact.legacySupervisor, _ = fileSHA256(opts.supervisorPath())
+	// The configured pair disappears, so bootstrap must switch to a staged one.
+	for _, path := range []string{opts.runtimePath(), opts.supervisorPath()} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 	dir := filepath.Join(opts.binDir(), "execenv-runtime-"+runtimeVersion)
 	next := pairIn(dir)
 	if err := os.Mkdir(dir, 0o755); err != nil {

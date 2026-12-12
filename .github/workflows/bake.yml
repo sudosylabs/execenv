@@ -1,4 +1,4 @@
-# Reusable production bake. Dummy smoke tests never reach the hardware runner.
+# Reusable production bake. Dummy smoke tests never reach acceptance.
 name: bake
 on:
   workflow_call:
@@ -102,14 +102,50 @@ jobs:
     needs: bake
     if: inputs.kernel == 'pin'
     environment: catalog-acceptance
-    runs-on: [self-hosted, linux, x64, execenv-acceptance]
+    # The same disposable runner class as the bake, so the disk that was
+    # baked there also fits here. The job changes the host it runs on.
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.agent_artifact }}
           path: tools
-      - name: Check hardware runner capacity before downloading the disk
+      - name: Require a disposable hosted runner with usable virtualization
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted || { echo 'acceptance changes its host; run it only on a GitHub-hosted runner' >&2; exit 1; }
+          test "$(uname -sm)" = 'Linux x86_64' || { echo 'acceptance requires Linux x86-64' >&2; exit 1; }
+          test -c /dev/kvm || { echo 'missing /dev/kvm; this runner has no hardware virtualization' >&2; exit 1; }
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+              sudo -n tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+            sudo -n udevadm control --reload-rules
+            sudo -n udevadm trigger --name-match=kvm
+            sudo -n udevadm settle
+          fi
+          python3 - <<'PY'
+          import fcntl
+          try:
+              with open("/dev/kvm", "r+b", buffering=0) as dev:
+                  if fcntl.ioctl(dev, 0xAE00) != 12:  # KVM_GET_API_VERSION
+                      raise SystemExit("unsupported KVM API version")
+          except OSError as err:
+              raise SystemExit(f"/dev/kvm is unusable: {err.strerror}")
+          PY
+      - name: Install the pinned runtime and supervisor through bootstrap
+        run: |
+          chmod +x tools/execenv tools/execenvctl
+          sudo -n -- tools/execenvctl bootstrap --no-start --execenv "$PWD/tools/execenv"
+          # The acceptance program finds both commands on sudo's PATH. Link
+          # bootstrap's verified pair, and refuse an ambient installation.
+          config=$(sudo -n cat /etc/execenv/host.json)
+          for tool in runtime:firecracker supervisor:jailer; do
+            path=$(jq -er ".${tool%%:*}" <<<"$config")
+            test -x "$path" || { echo "bootstrap did not install the pinned ${tool#*:}" >&2; exit 1; }
+            sudo -n -- ln -s "$path" "/usr/local/bin/${tool#*:}"
+            sudo -n -- "${tool#*:}" --version
+          done
+      - name: Check runner capacity before downloading the disk
         env:
           DISK_BYTES: ${{ needs.bake.outputs.disk_bytes }}
         run: python3 tools/release-evidence capacity . --disk-bytes "$DISK_BYTES"
