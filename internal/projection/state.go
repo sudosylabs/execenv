@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"maps"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -129,7 +130,7 @@ func (s *State) replay(id string, digest [32]byte) (execenv.ProjectionReceipt, b
 	if old.digest != digest {
 		return execenv.ProjectionReceipt{}, true, execenv.ErrConflict
 	}
-	return old.value, true, nil
+	return cloneReceipt(old.value), true, nil
 }
 
 // ReplayApply checks an existing receipt without consulting the workspace.
@@ -148,8 +149,12 @@ func applyDigest(request execenv.ProjectionApply) [32]byte {
 	return sha256.Sum256(append([]byte("apply:"), raw...))
 }
 func (s *State) remember(id string, digest [32]byte, value execenv.ProjectionReceipt) {
-	s.receipts[id] = receipt{digest: digest, value: value}
+	s.receipts[id] = receipt{digest: digest, value: cloneReceipt(value)}
+}
 
+func cloneReceipt(value execenv.ProjectionReceipt) execenv.ProjectionReceipt {
+	value.Discarded = slices.Clone(value.Discarded)
+	return value
 }
 func (s *State) consume(refs []*execenv.ContentReference) {
 	for _, ref := range refs {
