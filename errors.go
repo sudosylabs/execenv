@@ -38,8 +38,8 @@ var (
 	// the id afresh under a new Epoch. The caller rebuilds from its own
 	// journal, as after any new occupancy.
 	ErrLost = errors.New("execenv: grant lost")
-	// ErrBusy indicates a grant has reached MaxProcesses or MaxPortConns.
-	ErrBusy = errors.New("execenv: too many processes or port connections")
+	// ErrBusy indicates an active reader, competing publication or resource limit.
+	ErrBusy = errors.New("execenv: resource busy")
 	// ErrRefused indicates no listener accepted the loopback connection.
 	ErrRefused = errors.New("execenv: port connection refused")
 	// ErrClosed indicates the process, attachment or reader has ended.
@@ -47,8 +47,9 @@ var (
 	// ErrNotFound indicates a grant, path, process, seed or transfer that
 	// does not exist.
 	ErrNotFound = errors.New("execenv: not found")
-	// ErrLagged indicates the host can no longer report guest changes from
-	// the requested position, or could not capture one. The caller must
+	// ErrLagged ends a host watch that fell behind. Subscribe again for a
+	// fresh snapshot. It also indicates the host can no longer report guest
+	// changes from the requested position or could not capture one. The caller must
 	// resynchronize from its own journal. For the process log it means the
 	// requested position was already acknowledged.
 	ErrLagged = errors.New("execenv: observation lagged")

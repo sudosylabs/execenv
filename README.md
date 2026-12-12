@@ -91,6 +91,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer host.Close()
 	run(ctx, host)
 }
 
@@ -106,6 +107,10 @@ func run(ctx context.Context, host execenv.Host) {
 
 Every method below takes that `host`. Swap `memory.New` for `remote.New`
 when you have a real host; the rest of the code does not change.
+
+Close the development host after use. This retires its grants, releases
+timers and removes its automatic storage. When you supply `WorkDir`, the
+directory and its stored seeds remain yours.
 
 ### Connect to a running host
 
@@ -145,7 +150,8 @@ func Dial() (execenv.Host, error) {
 
 `remote.New` dials, sends the token as a bearer credential, and checks that
 the wire protocol version matches and that the host offers the required
-features. Release and build stamps are for diagnostics. A verified client
+features. See [protocol semantics](docs/protocol.md) for retry, timeout and
+compatibility rules. Release and build stamps are for diagnostics. A verified client
 certificate may replace the token when the host enables mutual TLS. Keep one
 client per host for the life of the process: it holds two HTTP/2
 connections, one for control, processes and logs, one for file content, so
@@ -305,8 +311,10 @@ the host never recovers an old epoch without its highest fence.
 
 Grants outlive the daemon. Each grant's machine runs on its own, and the
 daemon records each grant's spec, epoch, control receipt and machine in a
-state file it replaces atomically. A restarted daemon adopts every grant
-whose machine still runs: same epoch, same fence, same processes. Each
+state file it replaces atomically. A restarted daemon adopts a compatible
+machine with confirmed state, preserving its epoch, fence and processes. If a restore could have advanced
+the workspace disk before confirmation, recovery reports the grant lost.
+Replaying the older saved memory could undo work on the newer disk. Each
 process's output resumes from the offsets you held, and the process log
 and observations you had not acknowledged are still there. A grant frozen
 when the daemon went away is still frozen; it thaws under its next fence.
@@ -340,8 +348,9 @@ a `running` request before the first projection call.
 
 Control accepts `running`, `frozen`, and `revoked`. `frozen` blocks new I/O and
 preserves the existing processes, their output and the tree; a later `running`
-continues the same processes. The isolated host acknowledges `frozen` only after every monitor
-thread is confirmed stopped; a sent signal alone is insufficient. Agent I/O
+continues the same processes. The isolated host pauses the virtual CPUs before
+stopping the monitor threads. During a save it continues only the monitor
+while the virtual CPUs remain paused. Agent I/O
 gating is separate from host execution suspension. A failed thaw keeps the local
 gate closed and pauses the instance again. Any error requires reconciliation; it
 is never evidence that the requested state was reached.
@@ -849,16 +858,30 @@ err = env.CloseInput(ctx, fence, "test") // a command started with Stdin
   its end is `ErrInvalid`.
 - A command's input is closed at once unless `Stdin` is set.
 - `Process` and `ListProcesses` describe processes, running or exited.
-  An exited process's output stays readable until its tag is started
-  again. Starting a tag that is still running is `ErrConflict`; a 33rd
+  An exited process retains its output until explicit release or tag reuse.
+  Starting a tag that is still running is `ErrConflict`. A 33rd
   running process is `ErrBusy`.
 - Signals are `INT`, `TERM`, `KILL`, `HUP` and `QUIT`, sent to the
   process's whole session.
-- Freeze refuses input and starts (`ErrFrozen`) and keeps every process.
+- Freeze refuses new I/O, including new readers and attachments, with
+  `ErrFrozen`. It keeps the processes and their retained output.
   Revoke ends them (`ErrRevoked`); a lost grant ends them with `ErrLost`.
 - Over a remote connection each attachment has its own 256 KiB flow
   control window: a stalled reader holds back only its own output, never
   calls or other attachments.
+
+Use the optional `execenv.ProcessReleaser` to free completed process history
+in a long-running grant. Supply the original tag, PID and exact start time
+from `ProcessInfo`. Close attachments first. An active process, a pending
+output drain or a remaining reader returns `ErrBusy`. An absent tag is
+already released. A replacement returns `ErrConflict`, and an older peer
+can return `ErrFeature`.
+
+```go
+if release, ok := env.(execenv.ProcessReleaser); ok {
+	err = release.ReleaseProcess(ctx, fence, info)
+}
+```
 
 Zero Cols or Rows means 80×24.
 
@@ -985,9 +1008,10 @@ hw, err := host.WatchHost(ctx) // every grant and the capacity, then changes
 
 `GrantInfo` carries the grant's epoch, image, network, resources, labels,
 state, the fence revision of the control that put it there, and when it
-started. A watch holds at most the latest state of each grant it has not
-read yet: a burst of changes arrives as the last of them, so a slow reader
-costs the host nothing more. An unknown grant is `ErrNotFound`.
+started. Watches coalesce changes within an epoch. A terminal event carries
+the revision that ended it, even when the ID is reused immediately.
+A host watch with more than 4,096 pending epochs returns `ErrLagged`.
+Open a fresh watch to rebuild the current snapshot. An unknown grant is `ErrNotFound`.
 
 ### Network
 
@@ -1022,10 +1046,10 @@ Match with `errors.Is`. Wrappers preserve the sentinel.
 | `ErrRevoked` | grant is gone |
 | `ErrLost` | grant's environment ended without a revoke; Revoke, then Ensure again |
 | `ErrRefused` | the loopback port refused the connection |
-| `ErrBusy` | the grant reached its process or port connection cap |
+| `ErrBusy` | a retained resource limit, active reader or concurrent publication prevents this operation |
 | `ErrClosed` | attachment or content reader closed, or input to a process that exited (not revoke) |
 | `ErrNotFound` | path missing from the projection, or no process has that tag |
-| `ErrLagged` | observations no longer retained, or a process log position already acknowledged |
+| `ErrLagged` | a watch exceeded its backlog, observations were lost or a process log position was already acknowledged |
 | `ErrStale` | an observed file changed after it was observed; read its later event |
 | `ErrTooLarge` | metadata over its bound, or too many content handles |
 | `ErrQuota` | the grant's workspace disk is full; the call changed nothing |
@@ -1057,6 +1081,11 @@ Do not log tokens, tree bodies, process input and output, or port traffic.
 | Path segments | 64 |
 | One segment | 255 bytes |
 | Running processes per grant | 32 |
+| Live and retained process instances | 64, including old instances with readers |
+| Aggregate output reservation | 256 MiB, at least 2 MiB per stream for recovery |
+| Process metadata | 128 KiB per command and 2 MiB per grant |
+| Terminal size | 512 per axis, 32,768 cells per terminal |
+| Retained screen reservation | 1,048,576 cells, 32,768 per terminal |
 | Open port connections per grant | 64 |
 | Output history per stream | 1 MiB by default, 4 MiB at most |
 | Process tag | 1–64 characters `[A-Za-z0-9._-:]` |
@@ -1127,6 +1156,11 @@ gives in all and what a grant gets by default:
 | `catalog_bytes` | 64 GiB | logical catalog storage, including staging and retained generations |
 | `snapshot_bytes` | 16 GiB | retained and staged snapshots and templates |
 | `jail_uid_base` | 2000000000 | first of 65536 host uids reserved for jailed microVM monitors |
+
+The isolated adapter accepts whole MiB of memory and at most 32,000 CPU
+millis per grant. `Ready` reports the effective maximum. See
+[snapshot storage](docs/snapshot-storage.md) for suspension headroom and
+address reservations.
 
 A grant's machine gets enough virtual CPUs for its `cpu_millis`; its cgroup
 throttles it to exactly that, with no swap. Its memory is held at its
@@ -1493,9 +1527,12 @@ make build    # stamps Release, Build, and Tag when HEAD is an exact git tag
 ```
 
 Pull requests run `make check`. Catalog-related pull requests smoke-bake
-`fixture`. Pushing `v*` publishes linux/amd64 binaries and language
-disks. Isolation hardware tests are opt-in (`make isolation`,
-`make certify`).
+`fixture`. Version tags start the [release acceptance workflow](docs/release-acceptance.md).
+Publication requires validated build inputs, boot checks for the images
+and distribution evidence. Local hardware checks use `make isolation`,
+`make network` and `make certify`. See [lifecycle and diagnostics](docs/lifecycle.md)
+for recovery behavior and the counters in `Ready`. The [validation guide](docs/validation.md)
+describes hardware prerequisites, resource measurements and journal soaks.
 
 Bake (`scripts/bake`) is CI-only. It is not an `execenv` command and is
 not installed on the grant host.

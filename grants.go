@@ -63,7 +63,8 @@ type GrantWatch interface {
 
 // HostWatch streams a host's changes. It starts with every grant's state
 // and the capacity now; then each change, a burst of changes to one grant
-// or to the capacity arriving as the last of them.
+// or to the capacity arriving as the last of them. A watcher exceeding
+// 4096 pending epochs ends with ErrLagged. Reopen for a new snapshot.
 type HostWatch interface {
 	Next(ctx context.Context) (HostEvent, error)
 	Close() error
