@@ -1,11 +1,13 @@
 package execenvtest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +23,10 @@ type Workload interface {
 	// Start runs argv once as a process of its own under tag, as the
 	// environment's Start does.
 	Start(ctx context.Context, tag string, argv []string) error
+	// Wait runs /bin/echo once, as Run does, and returns once it has ended.
+	// Commands run in the order Run starts them, so every earlier one has
+	// ended too. Its start and exit enter the process log like any other.
+	Wait(ctx context.Context) error
 }
 
 // Traced is one running environment, the fence that drives it, and a
@@ -36,32 +42,83 @@ type Traced struct {
 // TracedFactory returns a fresh Traced for one subtest.
 type TracedFactory func(t *testing.T) Traced
 
-// ShellWorkload runs each command by typing it into a shell started in env
-// and discards the output. The suite's commands are /bin/true with plain
-// words, so a real shell starts exactly that program with exactly those
-// words.
+// ShellWorkload runs each command by typing it into a shell started in env.
+// The suite's commands are /bin/true and /bin/echo with plain words, so a
+// real shell starts exactly that program with exactly those words.
 func ShellWorkload(t *testing.T, env execenv.Env, fence execenv.ProjectionFence) Workload {
 	t.Helper()
-	sh := StartShell(t, env, fence, "workload")
+	w := &shellWorkload{sh: StartShell(t, env, fence, "workload"), changed: make(chan struct{})}
+	// Read the shell to its end even when nothing waits, so it is never held
+	// back by its own output.
 	go func() {
 		for {
-			if _, err := sh.a.Next(context.Background()); err != nil {
+			out, err := w.sh.a.Next(context.Background())
+			w.mu.Lock()
+			if err != nil {
+				w.ended = true
+			} else if out.Kind == execenv.OutputData {
+				w.out = append(w.out, out.Data...)
+			}
+			close(w.changed)
+			w.changed = make(chan struct{})
+			w.mu.Unlock()
+			if err != nil {
 				return
 			}
 		}
 	}()
-	return shellWorkload{sh: sh}
+	return w
 }
 
-type shellWorkload struct{ sh *TestShell }
+type shellWorkload struct {
+	sh *TestShell
 
-func (w shellWorkload) Run(_ context.Context, argv []string) error {
+	mu      sync.Mutex
+	out     []byte
+	ended   bool
+	changed chan struct{}
+	waits   int
+}
+
+func (w *shellWorkload) Run(_ context.Context, argv []string) error {
 	return w.sh.Type(strings.Join(argv, " "))
 }
 
-func (w shellWorkload) Start(ctx context.Context, tag string, argv []string) error {
+func (w *shellWorkload) Start(ctx context.Context, tag string, argv []string) error {
 	_, err := w.sh.env.Start(ctx, w.sh.fence, execenv.ProcessSpec{Tag: tag, Argv: argv})
 	return err
+}
+
+func (w *shellWorkload) Wait(ctx context.Context) error {
+	w.mu.Lock()
+	w.waits++
+	n := w.waits
+	mark := []byte(fmt.Sprintf("waited-%d.", n))
+	from := len(w.out)
+	w.mu.Unlock()
+	// A terminal echoes what is typed: the quotes keep the echo from
+	// matching the output.
+	if err := w.sh.Type(fmt.Sprintf(`/bin/echo wai""ted-%d.`, n)); err != nil {
+		return err
+	}
+	for {
+		w.mu.Lock()
+		found := bytes.Contains(w.out[from:], mark)
+		from = max(from, len(w.out)-len(mark)+1)
+		ended, changed := w.ended, w.changed
+		w.mu.Unlock()
+		if found {
+			return nil
+		}
+		if ended {
+			return execenv.ErrClosed
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // RunProcesses exercises the process log against a workload. It needs a
@@ -229,6 +286,10 @@ func RunProcesses(t *testing.T, factory TracedFactory) {
 		for i := range burst {
 			p.run([]string{"/bin/true", fmt.Sprintf("burst%d", i)})
 		}
+		// The workload runs what it is given in its own time. Acknowledging
+		// before the burst has run would leave room for its tail, and
+		// nothing would be lost.
+		p.wait()
 		// Read the full log without acknowledging, so the burst overflows.
 		cursor, seen := base, 0
 		deadline := time.Now().Add(60 * time.Second)
@@ -266,8 +327,9 @@ func RunProcesses(t *testing.T, factory TracedFactory) {
 			}
 		}
 		recorded := uint64(seen + len(events) - markers)
-		if markers != 1 || lost == 0 || recorded+lost != uint64(2*burst+2) {
-			t.Fatalf("%d markers counting %d lost, %d recorded; want one marker and %d events in all", markers, lost, recorded, 2*burst+2)
+		// The burst, the wait and the end each start and exit.
+		if want := uint64(2*burst + 4); markers != 1 || lost == 0 || recorded+lost != want {
+			t.Fatalf("%d markers counting %d lost, %d recorded; want one marker and %d events in all", markers, lost, recorded, want)
 		}
 	})
 
@@ -303,6 +365,15 @@ func (p *traced) run(argv []string) {
 	p.t.Helper()
 	if err := p.workload.Run(p.t.Context(), argv); err != nil {
 		p.t.Fatalf("Run(%v) error = %v", argv, err)
+	}
+}
+
+func (p *traced) wait() {
+	p.t.Helper()
+	ctx, cancel := context.WithTimeout(p.t.Context(), 60*time.Second)
+	defer cancel()
+	if err := p.workload.Wait(ctx); err != nil {
+		p.t.Fatalf("Wait() error = %v", err)
 	}
 }
 
