@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.10.1
+
+### Fixed
+
+- A confirmed echo that a later write or delete of the same file in the
+  same Apply supersedes may name its observation's own content reference
+  instead of an upload. A guest that saved a file in two steps could
+  otherwise leave the caller an echo it could never project, because
+  neither side still held those bytes, and the caller replaced a healthy
+  machine. Protocols are unchanged; hosts and clients can upgrade in
+  either order.
+
 ## v0.10.0
 
 ### Changed
