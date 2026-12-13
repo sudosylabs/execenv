@@ -188,7 +188,7 @@ func (s *State) Initialize(request execenv.ProjectionInitialization, commit func
 	disk := make(tree.Tree, 0, len(request.Entries))
 	for _, entry := range request.Entries {
 		mutation := execenv.ProjectionMutation{Operation: execenv.ProjectionCreate, EntryID: entry.EntryID, Kind: entry.Kind, Path: entry.Path, ResultingContentVersion: entry.ContentVersion, Content: entry.Content}
-		if _, err := s.applyOne(&next, ids, mutation, nil); err != nil {
+		if _, err := s.applyOne(&next, ids, mutation, nil, false); err != nil {
 			return execenv.ProjectionReceipt{}, err
 		}
 		refs = append(refs, entry.Content)
@@ -233,12 +233,12 @@ func (s *State) Apply(request execenv.ProjectionApply, commit func(Plan) error) 
 	ids := maps.Clone(s.entryIDs)
 	plan := Plan{before: s.nodes, steps: make([]step, 0, len(request.Mutations)), result: &planResult{}}
 	refs := make([]*execenv.ContentReference, 0, len(request.Mutations))
-	for _, mutation := range request.Mutations {
+	for index, mutation := range request.Mutations {
 		var proof *observationProof
 		if registered, ok := s.proofs[mutation.JournalCursor]; ok {
 			proof = &registered
 		}
-		delta, err := s.applyOne(&next, ids, mutation, proof)
+		delta, err := s.applyOne(&next, ids, mutation, proof, proof != nil && superseded(request.Mutations, index))
 		if err != nil {
 			return execenv.ProjectionReceipt{}, err
 		}
@@ -265,7 +265,13 @@ func (s *State) Apply(request execenv.ProjectionApply, commit func(Plan) error) 
 
 // applyOne validates a logical change and describes its physical effect
 // once. Preparation reuses this same delta against the guest view.
-func (s *State) applyOne(next *workingTree[Node], ids map[string]struct{}, m execenv.ProjectionMutation, proof *observationProof) (step, error) {
+//
+// A superseded echo names its body by the digest and size the guest's
+// observation recorded, with no upload: the guest already holds what it
+// wrote, and a later mutation of this Apply replaces the baseline's copy
+// before the commit, so nothing ever reads it. The caller may have no
+// copy left once the guest wrote again.
+func (s *State) applyOne(next *workingTree[Node], ids map[string]struct{}, m execenv.ProjectionMutation, proof *observationProof, superseded bool) (step, error) {
 	current, exists := next.nodes[m.Path]
 	if proof != nil && (proof.digest != normalizedMutation(m) ||
 		m.Operation != execenv.ProjectionCreate && current.Identity != proof.identity) {
@@ -316,9 +322,12 @@ func (s *State) applyOne(next *workingTree[Node], ids map[string]struct{}, m exe
 		return step{}, execenv.ErrInvalid
 	}
 	if m.Content != nil {
-		body, err := s.content(m.Content)
-		if err != nil {
-			return step{}, err
+		body := content.Blob{Digest: m.Content.Digest, Size: m.Content.Size}
+		if !superseded {
+			var err error
+			if body, err = s.content(m.Content); err != nil {
+				return step{}, err
+			}
 		}
 		current.Content, current.Version = body, m.ResultingContentVersion
 		delta.Content = body
@@ -327,6 +336,21 @@ func (s *State) applyOne(next *workingTree[Node], ids map[string]struct{}, m exe
 		return step{}, err
 	}
 	return step{mutation: delta, node: current, echo: proof != nil, cursor: m.JournalCursor}, nil
+}
+
+// superseded reports whether a later mutation of the same Apply writes
+// or deletes the file the mutation at index leaves.
+func superseded(mutations []execenv.ProjectionMutation, index int) bool {
+	m := mutations[index]
+	if m.Kind != execenv.ProjectionFile || m.Content == nil {
+		return false
+	}
+	for _, later := range mutations[index+1:] {
+		if later.EntryID == m.EntryID && (later.Operation == execenv.ProjectionWrite || later.Operation == execenv.ProjectionDelete) {
+			return true
+		}
+	}
+	return false
 }
 
 func requireParent(nodes map[string]Node, name string) error {
