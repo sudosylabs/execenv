@@ -639,7 +639,10 @@ outcome. A later consecutive Apply of that mutation advances the baseline while
 suppressing only that known echo, preserving any later guest writes. A
 confirmation retry tolerates a new upload handle for the same content;
 changing the outcome conflicts. Rejected or ignored outcomes need no
-confirmation.
+confirmation. A confirmed echo that a later write or delete of the same
+file in the same Apply supersedes may carry its observation's own content
+reference instead of an upload: once the guest has written again, neither
+side may still have those bytes, and nothing reads them.
 
 Acknowledge only after recording the outcome durably. Acknowledgement releases
 the events, after which their content can no longer be opened; it does not
