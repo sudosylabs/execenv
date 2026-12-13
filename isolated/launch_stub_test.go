@@ -404,6 +404,12 @@ func (p *stubProcesses) Run(ctx context.Context, argv []string) error {
 	return p.report(ctx, "", argv)
 }
 
+// Wait reports /bin/echo as Run would. Run reports before it returns, so
+// nothing earlier is outstanding.
+func (p *stubProcesses) Wait(ctx context.Context) error {
+	return p.report(ctx, "", []string{"/bin/echo", "waited"})
+}
+
 // Start reports a process the helper started under tag, as its kernel
 // process tracker would.
 func (p *stubProcesses) Start(ctx context.Context, tag string, argv []string) error {
